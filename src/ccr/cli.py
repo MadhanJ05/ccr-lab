@@ -6,6 +6,7 @@ Commands
     curve   bootstrap the Treasury curve, write repricing tables and the curve figure
     calibrate  derive config/market_params_<date>.yaml (needs the licensed data)
     models  simulate the risk factors, write martingale checks and the fan chart
+    products  price the portfolio analytically and on the paths, DV01 tables
     run     everything that runs offline from the snapshot (load, curve, ...)
 """
 
@@ -27,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
         ("curve", "bootstrap the Treasury curve and write curve reports"),
         ("calibrate", "derive the market parameters file (needs the licensed data)"),
         ("models", "simulate the risk factors and run the martingale checks"),
+        ("products", "price the portfolio and run the pricing checks"),
         ("run", "run every offline stage from the snapshot"),
     ]:
         p = sub.add_parser(name, help=help_text)
@@ -60,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
         print(mp.summary().to_string(index=False))
     elif args.command == "models":
         pipeline.stage_models(cfg)
+    elif args.command == "products":
+        _, table = pipeline.stage_products(cfg)
+        cols = ["netting_set", "trade_id", "type", "side", "strike", "pv_t0", "pv_mc", "z_t0"]
+        print(table[cols].to_string(index=False))
     elif args.command == "run":
         pipeline.stage_all(cfg)
     print(f"[{args.command}] done in {time.perf_counter() - t0:.1f}s")

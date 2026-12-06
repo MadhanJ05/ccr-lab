@@ -19,6 +19,7 @@ paths:
   snapshot: data/snapshot/2026-12-06
   duckdb: data/ccr.duckdb
   market_params: config/market_params_2026-11-23.yaml   # written by `make calibrate`
+  portfolio: config/portfolio.yaml
   reports: reports
   sql: sql
 
@@ -98,7 +99,6 @@ curve:
   par_swap_tenors: [1, 2, 3, 5, 7, 10, 20, 30]
   swap_fixed_daycount: "30/360"
   swap_fixed_freq_months: 6
-  longest_trade_years: 10     # longest trade in the portfolio (10Y receiver swap); marked on the curve figure
 
 calibration:
   window_years: 3             # history used for vols and correlations
@@ -122,6 +122,7 @@ models:
 simulation:
   n_paths: 10000              # antithetic pairs: 5,000 independent draws
   antithetic: true
-  horizon_years: 10
+  # horizon: the last cash flow in the portfolio; grid: weekly, then monthly, plus every
+  # reset and payment date of the portfolio
   weekly_until_years: 0.25    # weekly grid to 3M, then monthly
   martingale_check_times: [0.25, 1, 2, 5, 9.5]   # t values for the D(0,t)P(t,T) check

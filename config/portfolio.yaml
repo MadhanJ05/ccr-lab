@@ -1,0 +1,43 @@
+# Synthetic portfolio (trades are made up; market data is real).
+#
+# Every trade is seen from the bank's side and starts on the valuation date, struck at
+# market: swaps at the par rate, FX forwards at the forward rate, options at the money
+# (strike = spot). So every trade except the option is worth about 0 at time 0. A seasoned
+# book would carry mark-to-market from day one; that is a stated simplification.
+#
+# Swaps: semiannual 30/360 fixed vs quarterly ACT/360 floating, single curve.
+#   side: payer (bank pays fixed) or receiver (bank receives fixed)
+#   fixed_rate: par, or a decimal
+# FX forwards on EUR/USD:
+#   side: buy_eur (bank receives EUR, pays USD) or sell_eur
+#   notional_usd: size of the USD leg; strike: forward, or USD per EUR
+# Equity options on SPY (European, cash-settled at expiry):
+#   position: long or short; notional_usd = number of shares x spot at trade date
+#   strike_pct_spot: strike as a percent of spot
+#
+# credit_spread names a parameter in the market parameters file (CDS proxy for CVA).
+# csa names an agreement in config/csa.yaml (none = uncollateralized).
+
+netting_sets:
+  A:
+    counterparty: Counterparty A
+    description: hedge fund, two-way variation margin CSA
+    credit_spread: spread_bbb
+    csa: vm_two_way
+    trades:
+      - {id: A1, type: irs, side: payer, notional: 100000000, tenor: 5Y, fixed_rate: par}
+      - {id: A2, type: irs, side: receiver, notional: 50000000, tenor: 10Y, fixed_rate: par}
+      - {id: A3, type: irs, side: payer, notional: 75000000, tenor: 2Y, fixed_rate: par}
+      # the fund sells EUR to the bank one year forward
+      - {id: A4, type: fx_forward, side: buy_eur, notional_usd: 50000000, tenor: 1Y, strike: forward}
+      # the bank bought at-the-money SPY calls from the fund (the fund sells volatility)
+      - {id: A5, type: equity_option, option: call, position: long, notional_usd: 20000000, tenor: 6M, strike_pct_spot: 100}
+  B:
+    counterparty: Counterparty B
+    description: corporate, no CSA
+    credit_spread: spread_a
+    csa: none
+    trades:
+      - {id: B1, type: irs, side: receiver, notional: 80000000, tenor: 7Y, fixed_rate: par}
+      # the corporate buys EUR two years forward to pay euro costs; the bank sells EUR
+      - {id: B2, type: fx_forward, side: sell_eur, notional_usd: 30000000, tenor: 2Y, strike: forward}

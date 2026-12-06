@@ -141,11 +141,25 @@ class Scenarios:
     fx_spec: GBMSpec
     eq_spec: GBMSpec
     antithetic: bool
+    corr: Array | None = field(default=None, repr=False)  # (rates, fx, equity) correlation
     shocks: Array | None = field(default=None, repr=False)  # (n_paths, n_steps, 3) if kept
 
     @property
     def n_paths(self) -> int:
         return self.x.shape[0]
+
+    def index(self, t: float, tol: float = 1e-8) -> int:
+        """Index of grid time ``t``. Raises if ``t`` is not on the grid."""
+        i = int(np.argmin(np.abs(self.times - t)))
+        if abs(self.times[i] - t) > tol:
+            raise ValueError(f"time {t:.10f} is not on the simulation grid")
+        return i
+
+    def rho(self, a: str, b: str) -> float:
+        """Input correlation between two factors (names in ``FACTORS``)."""
+        if self.corr is None:
+            raise ValueError("scenarios were built without a correlation matrix")
+        return float(self.corr[FACTORS.index(a), FACTORS.index(b)])
 
     def discount(self) -> Array:
         """Pathwise D(0, t) at every grid time."""
@@ -221,5 +235,6 @@ def simulate(
         fx_spec=fx,
         eq_spec=eq,
         antithetic=antithetic,
+        corr=np.asarray(corr, dtype=float),
         shocks=z if keep_shocks else None,
     )

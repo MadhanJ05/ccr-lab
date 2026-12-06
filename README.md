@@ -6,7 +6,8 @@ derivatives, and compute EE, PFE, EEPE and CVA with netting and collateral. Mark
 real (FRED, Yahoo Finance) and frozen in a snapshot so every number can be regenerated.
 
 **Status: Phase 1 in progress.** Done: data layer with data-quality checks, Treasury yield
-curve, risk factor models (Hull-White, FX, equity). Next: products, exposure engine, CVA.
+curve, risk factor models (Hull-White, FX, equity), products. Next: exposure engine with
+netting and collateral, CVA.
 This README will carry the full results once Phase 1 is complete.
 
 ## Yield curve (valuation date 2026-11-23)
@@ -32,11 +33,29 @@ calibrated to 3 years of daily history (real-world, the standard for PFE):
 - Hull-White a = 0.0229, sigma = 93.7 bp, fitted to zero-rate vols from 2Y to 10Y (RMSE
   1.6 bp). Bills are left out because their low vol would force a < 0.
 - EUR/USD vol 6.6%, SPY vol 15.9%; rates/FX correlation -0.32.
-- Martingale tests on 10,000 antithetic paths: discounted bonds (487 checks), FX and SPY
-  all within 1.62 standard errors.
+- Martingale tests on 10,000 antithetic paths: discounted bonds within 1.60 standard
+  errors over 619 checks; discounted FX and SPY within 2.70 and 2.09 over 170 dates each.
 
-10,000 paths on 132 dates take about 0.6 seconds. Formulas, calibration table, worked
-example and limitations: [docs/notes/models.md](docs/notes/models.md).
+Simulating 10,000 paths on 171 dates takes about 0.1 seconds. Formulas, calibration table,
+worked example and limitations: [docs/notes/models.md](docs/notes/models.md).
+
+## Products and portfolio
+
+Interest rate swaps, EUR/USD forwards and SPY options, each priced in closed form on every
+path and date, with an analytic time-0 value. Two netting sets
+([config/portfolio.yaml](config/portfolio.yaml)), all trades new on the valuation date and
+struck at market:
+
+| Netting set | Trades | DV01 (USD per bp) |
+|---|---|---|
+| A: hedge fund, two-way VM CSA | 5Y payer $100mm, 10Y receiver $50mm, 2Y payer $75mm, 1Y EUR/USD forward $50mm, 6M SPY calls $20mm | +24,875 |
+| B: corporate, no CSA | 7Y receiver $80mm, 2Y EUR/USD forward $30mm | -53,698 |
+
+Checks: every trade's Monte Carlo time-0 value is within 0.91 standard errors of its
+analytic value; par swap rates equal the CMT yields the curve reprices (a single-curve
+identity, tested to 1e-12); with volatility set to zero, pathwise values and cash flows
+reproduce the time-0 value to 0.01 USD per 100mm on every date. Details, key-rate DV01 and
+a worked example: [docs/notes/products.md](docs/notes/products.md).
 
 ## Market inputs (2026-11-23)
 
@@ -96,7 +115,8 @@ config/        run configuration and the market parameters file
 data/snapshot/ frozen market data with a hashed manifest
 sql/           report queries run against DuckDB
 src/ccr/       data/ (fetch, snapshot, quality, store), curves/ (bootstrap, curve, risk),
-               models/ (Hull-White, scenario simulation, calibration, market parameters)
+               models/ (Hull-White, scenario simulation, calibration, market parameters),
+               products/ (swap, FX forward, equity option, portfolio)
 tests/         pytest suite
 reports/       generated figures and tables
 docs/notes/    plain-English notes per module

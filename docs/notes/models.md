@@ -15,8 +15,9 @@ Joint Monte Carlo paths of the three risk factors the portfolio depends on:
 | EUR/USD (USD per EUR) | geometric Brownian motion | spot S(t) |
 | SPY | geometric Brownian motion with a dividend yield | spot E(t) |
 
-The default run is 10,000 paths (5,000 antithetic pairs) on 132 times: weekly to 3 months,
-then monthly to 10 years. It takes about 0.6 seconds.
+The default run is 10,000 paths (5,000 antithetic pairs) on 171 times: weekly to 3 months,
+then monthly to the last cash flow of the portfolio (10.008 years), plus every reset and
+payment date of the trades. Simulation takes about 0.1 seconds.
 
 All three factors are simulated under the USD risk-neutral measure (bank account
 numeraire). Drifts come from the curve and carry rates. Volatilities and correlations are
@@ -279,14 +280,19 @@ r < 0 at 1 year, 0.6% at 5 years and 1.6% at 10 years.
 
 | Check | Result (base run, 10,000 paths) |
 |---|---|
-| Bond martingale E[D(0,t) P(t,T)] = P(0,T): 5 check times x every later grid time and 11Y to 30Y | 487 checks, max abs z 1.50 |
-| Discounted FX with EUR carry, every grid time | 131 checks, max abs z 1.59 |
-| Discounted equity with dividends, every grid time | 131 checks, max abs z 1.62 |
+| Bond martingale E[D(0,t) P(t,T)] = P(0,T): 5 check times x every later grid time and 11Y to 30Y | 619 checks, max abs z 1.60, none above 2 |
+| Discounted FX with EUR carry, every grid time | 170 checks, max abs z 2.70, 3 above 2 |
+| Discounted equity with dividends, every grid time | 170 checks, max abs z 2.09, 1 above 2 |
 
 z is (MC mean - exact) / MC standard error, using pair averages. The z values across
-maturities share the same paths, so they are strongly correlated. That is why none of the
-487 exceeds 2 even though an independent set would show about 5% above 2. The maximum is
-the useful number, not the count.
+maturities and dates share the same paths, so they are strongly correlated. That is why
+none of the 619 bond checks exceeds 2 even though an independent set would show about 5%
+above 2. The maximum is the useful number, not the count.
+
+The FX maximum of 2.70 (at t = 0.17) is not a bias. D(0, t) S(t) e^(r_EUR t) is an exact
+lognormal martingale by construction (see Method). In a one-off diagnostic (not part of
+`make all`), over 20 seeds at 200,000 paths the z of a 1Y FX forward's discounted payoff
+had mean -0.12 and standard deviation 1.05, as pure noise should.
 
 Unit tests (`tests/test_models.py`, `tests/test_calibration.py`):
 
@@ -319,7 +325,7 @@ Unit tests (`tests/test_models.py`, `tests/test_calibration.py`):
 
 **1. Your rate model is fitted to the curve. How do you know the simulation actually is?**
 Discounted bond prices must be martingales: E[D(0, t) P(t, T)] = P(0, T) for every t and T.
-I check this for 487 (t, T) pairs and the worst gap is 1.5 standard errors. It tests three
+I check this for 619 (t, T) pairs and the worst gap is 1.6 standard errors. It tests three
 things together: the fit to the curve (phi), the bond formula, and the pathwise discount
 factor. A wrong convexity term or an approximate integral of r would show up as z-scores
 growing with t.

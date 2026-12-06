@@ -1,4 +1,4 @@
-"""Run stages: fetch, load (with data quality) and curve.
+"""Run stages: fetch, load (with data quality), curve, calibrate, models, products.
 
 Each stage reads the config, writes its outputs under ``reports/`` and returns its main
 result so tests and notebooks can use it directly.
@@ -27,6 +27,8 @@ from ccr.models.checks import lognormal_martingale_table, martingale_table
 from ccr.models.hull_white import HullWhite
 from ccr.models.params import MarketParams, model_inputs
 from ccr.models.scenario import Scenarios, simulate, time_grid
+from ccr.products.base import Market, mc_price_t0, value_process_check
+from ccr.products.portfolio import Portfolio, load_portfolio, longest_tenor_years
 
 log = logging.getLogger(__name__)
 
@@ -154,7 +156,7 @@ def stage_curve(cfg: dict[str, Any], md: MarketData | None = None) -> BootstrapR
         res.repricing,
         vd,
         reports_dir(cfg, "figures") / "curve.png",
-        longest_trade_years=ccfg.get("longest_trade_years"),
+        longest_trade_years=longest_tenor_years(resolve_path(cfg, "portfolio")),
     )
     log.info(
         "curve %s: max repricing error %.2e bp (inputs), %.2e bp (semiannual grid)",
@@ -202,12 +204,32 @@ def build_model(cfg: dict[str, Any], curve_res: BootstrapResult) -> tuple[HullWh
     return HullWhite(inputs.a, inputs.sigma, curve_res.curve), inputs
 
 
+def build_market(cfg: dict[str, Any], curve_res: BootstrapResult) -> Market:
+    """Time-0 market: Hull-White on the curve, FX and equity specs, correlation."""
+    hw, inputs = build_model(cfg, curve_res)
+    return Market(hw, inputs.fx, inputs.equity, inputs.corr)
+
+
+def build_portfolio(cfg: dict[str, Any], market: Market, vd: pd.Timestamp) -> Portfolio:
+    return load_portfolio(resolve_path(cfg, "portfolio"), vd, market)
+
+
+def simulation_grid(cfg: dict[str, Any], portfolio: Portfolio) -> np.ndarray:
+    """Weekly then monthly to the last cash flow, plus every portfolio reset and payment."""
+    return time_grid(
+        portfolio.maturity,
+        float(cfg["simulation"]["weekly_until_years"]),
+        extra=list(portfolio.event_times()),
+    )
+
+
 def stage_models(cfg: dict[str, Any], curve_res: BootstrapResult | None = None) -> Scenarios:
     """Simulate the risk factors and write the martingale checks and the fan chart."""
     curve_res = curve_res or stage_curve(cfg)
     hw, inputs = build_model(cfg, curve_res)
     scfg = cfg["simulation"]
-    times = time_grid(float(scfg["horizon_years"]), float(scfg["weekly_until_years"]))
+    market = Market(hw, inputs.fx, inputs.equity, inputs.corr)
+    times = simulation_grid(cfg, build_portfolio(cfg, market, curve_res.valuation_date))
     sc = simulate(
         hw,
         inputs.fx,
@@ -240,8 +262,67 @@ def stage_models(cfg: dict[str, Any], curve_res: BootstrapResult | None = None) 
     return sc
 
 
+def trade_dv01(market: Market, trade: Any, keys: list[float]) -> dict[str, float]:
+    """Parallel and key-rate DV01 of a trade's time-0 value (terms held fixed)."""
+
+    def pv(curve: Any) -> float:
+        return trade.price_t0(market.with_curve(curve))
+
+    out = {"dv01": dv01(pv, market.curve)}
+    for k, v in key_rate_dv01(pv, market.curve, keys).items():
+        out[f"kr_dv01_{k:g}y"] = v
+    return out
+
+
+def stage_products(
+    cfg: dict[str, Any],
+    curve_res: BootstrapResult | None = None,
+    sc: Scenarios | None = None,
+) -> tuple[Portfolio, pd.DataFrame]:
+    """Price every trade analytically and on the paths; write checks and DV01 tables."""
+    curve_res = curve_res or stage_curve(cfg)
+    sc = sc or stage_models(cfg, curve_res)
+    market = Market.from_scenarios(sc)
+    pf = build_portfolio(cfg, market, curve_res.valuation_date)
+    keys = [float(k) for k in cfg["curve"]["key_rate_tenors"]]
+    rows = []
+    for ns, trade in pf.trades():
+        pv0 = trade.price_t0(market)
+        mc, se = mc_price_t0(trade, sc)
+        vp = value_process_check(trade, sc)
+        rows.append(
+            {
+                "netting_set": ns,
+                **trade.terms(),
+                "pv_t0": pv0,
+                "pv_mc": mc,
+                "pv_mc_se": se,
+                "z_t0": (mc - pv0) / se if se > 0 else 0.0,
+                "value_process_max_abs_z": float(vp["z"].abs().max()),
+                **trade_dv01(market, trade, keys),
+            }
+        )
+    table = pd.DataFrame(rows)
+    tables = reports_dir(cfg, "tables")
+    table.to_csv(tables / "products.csv", index=False, float_format="%.10g")
+    risk_cols = ["pv_t0", "dv01"] + [c for c in table.columns if c.startswith("kr_dv01")]
+    by_ns = table.groupby("netting_set")[risk_cols].sum()
+    by_ns.loc["total"] = by_ns.sum()
+    by_ns.reset_index().to_csv(tables / "portfolio_dv01.csv", index=False, float_format="%.2f")
+    log.info(
+        "priced %d trades on %d paths: max |z| t0 %.2f, value process %.2f; portfolio DV01 %.0f",
+        len(table),
+        sc.n_paths,
+        table["z_t0"].abs().max(),
+        table["value_process_max_abs_z"].max(),
+        by_ns.loc["total", "dv01"],
+    )
+    return pf, table
+
+
 def stage_all(cfg: dict[str, Any]) -> None:
     """Every offline stage, in order."""
     stage_load(cfg)
     res = stage_curve(cfg)
-    stage_models(cfg, res)
+    sc = stage_models(cfg, res)
+    stage_products(cfg, res, sc)
