@@ -48,6 +48,9 @@ USD/EUR (Federal Reserve) and SOFR (New York Fed). Two sources are kept out of g
 hashes, so a local copy can be checked against the one used for the published results.
 Without them, the tests and the curve still run: one test that needs them is skipped.
 
+The MIT license in `LICENSE` covers the code. The data belongs to its sources and is used
+under their own terms.
+
 ## Repository layout
 
 ```
