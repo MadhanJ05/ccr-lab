@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Derived data (rebuilt from data/snapshot/ by `make load`)
+data/ccr.duckdb
+data/ccr.duckdb.wal
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

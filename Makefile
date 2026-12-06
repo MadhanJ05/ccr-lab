@@ -1,0 +1,54 @@
+# ccr-lab Makefile
+#
+#   make install   create .venv and install pinned dependencies
+#   make data      download fresh market data into a new snapshot (needs internet)
+#   make load      snapshot -> DuckDB tables and data-quality report
+#   make test      run the test suite
+#   make lint      ruff lint and format check
+#   make run       run every offline stage from the snapshot
+#   make all       lint, test and run: regenerates every number and figure in the README
+
+PYTHON ?= .venv/bin/python
+CONFIG ?= config/base.yaml
+UV := $(shell command -v uv 2>/dev/null)
+
+.PHONY: install data load curve test lint format run all clean
+
+install:
+ifdef UV
+	uv venv --python 3.12 .venv
+	uv pip install --python $(PYTHON) -r requirements.lock
+	uv pip install --python $(PYTHON) -e . --no-deps
+else
+	python3 -m venv .venv
+	$(PYTHON) -m pip install -r requirements.lock
+	$(PYTHON) -m pip install -e . --no-deps
+endif
+
+data:
+	$(PYTHON) -m ccr fetch --config $(CONFIG)
+
+load:
+	$(PYTHON) -m ccr load --config $(CONFIG)
+
+curve:  # added with the curve module
+	$(PYTHON) -m ccr curve --config $(CONFIG)
+
+test:
+	$(PYTHON) -m pytest -q
+
+lint:
+	$(PYTHON) -m ruff check src tests
+	$(PYTHON) -m ruff format --check src tests
+
+format:
+	$(PYTHON) -m ruff format src tests
+	$(PYTHON) -m ruff check --fix src tests
+
+run:
+	$(PYTHON) -m ccr run --config $(CONFIG)
+
+all: lint test run
+
+clean:
+	rm -rf .pytest_cache .ruff_cache data/ccr.duckdb data/ccr.duckdb.wal
