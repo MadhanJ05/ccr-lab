@@ -144,7 +144,13 @@ def stage_curve(cfg: dict[str, Any], md: MarketData | None = None) -> BootstrapR
     risk = par_bond_risk(res, [float(k) for k in ccfg["key_rate_tenors"]])
     risk.to_csv(tables / "curve_par_bond_dv01.csv", index=False, float_format="%.4f")
 
-    plots.plot_curve(res.curve, res.repricing, vd, reports_dir(cfg, "figures") / "curve.png")
+    plots.plot_curve(
+        res.curve,
+        res.repricing,
+        vd,
+        reports_dir(cfg, "figures") / "curve.png",
+        longest_trade_years=ccfg.get("longest_trade_years"),
+    )
     log.info(
         "curve %s: max repricing error %.2e bp (inputs), %.2e bp (semiannual grid)",
         vd.date(),

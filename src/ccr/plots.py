@@ -93,8 +93,13 @@ def plot_curve(
     valuation_date,
     path: Path,
     t_max: float = 30.0,
+    longest_trade_years: float | None = None,
 ) -> Path:
-    """Two panels: (a) CMT quotes, zero rates and forwards in percent; (b) discount factors."""
+    """Two panels: (a) CMT quotes, zero rates and forwards in percent; (b) discount factors.
+
+    If ``longest_trade_years`` is given, a hairline marks it and the largest forward beyond
+    it is annotated as a known artifact (see docs/notes/curves.md).
+    """
     with plt.rc_context(STYLE):
         fig, (ax1, ax2) = plt.subplots(
             1, 2, figsize=(11, 4.2), gridspec_kw={"width_ratios": [1.6, 1]}
@@ -135,6 +140,33 @@ def plot_curve(
         ax1.set_ylabel("Rate (%)")
         ax1.set_title("Treasury curve: quotes, zero rates and forwards")
         ax1.legend(loc="lower right")
+        if longest_trade_years is not None:
+            ax1.axvline(longest_trade_years, color=AXIS, lw=0.9, zorder=1)
+            ax1.annotate(
+                f"Longest trade: {longest_trade_years:g}Y",
+                (longest_trade_years, ax1.get_ylim()[1]),
+                xytext=(-4, -4),
+                textcoords="offset points",
+                ha="right",
+                va="top",
+                fontsize=8,
+                color=INK_2,
+            )
+            beyond = t > longest_trade_years
+            i_pk = int(np.flatnonzero(beyond)[np.argmax(fwd[beyond])])
+            ax1.annotate(
+                f"Known artifact: forward peaks at {fwd[i_pk]:.2f}%\n"
+                "because the 20Y quote sits above the 30Y.\n"
+                "No trade reaches it.",
+                (t[i_pk], fwd[i_pk]),
+                xytext=(0.695, 0.985),
+                textcoords="axes fraction",
+                ha="left",
+                va="top",
+                fontsize=8,
+                color=INK_2,
+                arrowprops={"arrowstyle": "-", "color": INK_2, "lw": 0.8},
+            )
 
         df = np.asarray(curve.df(t))
         ax2.plot(t, df, color=SERIES[0])

@@ -111,24 +111,53 @@ schedule, day count) agrees with the bootstrap. The round trip from a known curv
 independent test of the bootstrap algebra. The 2.5 bp result with CMT tenors only measures
 the cost of interpolating par yields linearly between quoted tenors.
 
-## What the forward curve shows (read before using forwards past 10Y)
+## Known artifact: forward spike at 19.5Y, drop at 20Y
 
-The figure has two features that come from the method, not from bugs:
+**What it is.** On the valuation date the instantaneous forward climbs to 6.67% at 19.5Y,
+then drops to 5.15% at 20Y. It is annotated on the curve figure.
 
-1. **A sawtooth of about 8 bp.** Treasury coupons are c/2 per period whatever the period length,
-   and periods alternate between 181 and 184 days. Measured per year of ACT/365 time, the
-   forward over a short period comes out higher than over a long one.
-2. **Forwards climb to 6.67% at 19.5Y, then drop to 5.15% at 20Y.** The data has a steep
-   10Y to 20Y section (4.92% to 5.33%) and a hump (20Y at 5.33% is above 30Y at 5.29%).
-   Linear par interpolation puts a kink in the par curve at 20Y, and the bootstrap turns
-   that kink into a jump in forwards.
+**Why it happens.** Two things combine:
 
-I tested a monotone cubic (PCHIP) interpolation of par yields as an alternative. It
-removes the jump at 20Y (5.36% just before, 5.30% just after) but still peaks at 6.37%, so
-the high 10Y to 20Y forwards are in the data. The two methods differ by at most **0.3 bp in
-zero rates and 2.2 bp in forwards inside 10Y**, where every Phase 1 trade lives. Past 10Y
-the zero rates differ by up to 8 bp. The default stays linear, as specified. A trade
-longer than 10Y would need the smoother method.
+1. The data. The 20Y CMT yield (5.33%) is above the 30Y (5.29%), and there is no quote
+   between 10Y (4.92%) and 20Y. Any curve that reprices the 20Y exactly has to put high
+   forwards somewhere between 10Y and 20Y to lift the 20Y zero rate that far.
+2. The method. Linear interpolation of par yields puts a kink in the par curve at 20Y,
+   where the slope turns from rising to falling. The bootstrap turns that kink into a
+   jump in forwards.
+
+The hump at 20Y is a known feature of the Treasury curve. The Treasury began issuing
+20-year bonds again in May 2020, and the 20Y point has tended to trade cheap (yield more)
+relative to its neighbours since then. The snapshot shows the change clearly:
+
+| Period | Days 20Y yield > 30Y yield | Median 20Y minus average of 10Y and 30Y |
+|---|---|---|
+| Jan 2010 to May 2020 | 0% | +9 bp |
+| May 2020 to Nov 2026 | 62% | +23 bp |
+| Valuation date 2026-11-23 | yes | +22.5 bp |
+
+**Is it the method or the data?** I tested monotone cubic (PCHIP) interpolation of par
+yields. It removes the jump at 20Y (5.36% just before, 5.30% just after) but still peaks
+at 6.37% around 16Y. So the high 10Y to 20Y forwards come from the data. Only the jump
+comes from the method.
+
+**Does it matter here?** No. The longest trade in the portfolio is a 10Y swap, so no cash
+flow reaches the spike. Inside 10Y the two methods differ by at most 0.3 bp in zero rates
+and 2.2 bp in forwards. Past 10Y the zero rates differ by up to 8 bp. The default stays
+linear par interpolation. A trade longer than 10Y would need the smoother method.
+
+**Follow-up.** The Phase 2 assumption study adds PCHIP par interpolation (and monotone
+convex if it is cheap to add) as rows, with their PV, EE and CVA impact.
+
+**Hull-White does not inherit the jump.** With log-linear discount factors f(0, t) is
+piecewise flat, so it is never integrated numerically. The model uses the integral of
+f(0, s) from 0 to t, which is exactly -ln P(0, t) (see `docs/notes/models.md`).
+
+### A second, smaller artifact: an 8 bp sawtooth
+
+Treasury coupons pay c/2 per period whatever the period length, and periods alternate
+between 181 and 184 days. Measured per year of ACT/365 time, the forward over a short
+period comes out higher than over a long one. The median alternation is about 8 bp. Zero
+rates and discount factors are smooth.
 
 ## Limitations
 

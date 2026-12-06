@@ -97,3 +97,4 @@ curve:
   par_swap_tenors: [1, 2, 3, 5, 7, 10, 20, 30]
   swap_fixed_daycount: "30/360"
   swap_fixed_freq_months: 6
+  longest_trade_years: 10     # longest trade in the portfolio (10Y receiver swap); marked on the curve figure
