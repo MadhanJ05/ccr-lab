@@ -34,6 +34,10 @@ Findings worth knowing:
 - **H.10 FX is published weekly, about a week late.** On the download date (2026-12-06)
   the last EUR/USD value is 2026-11-23, while yields run to 2026-12-03. The valuation date
   is the latest date on which every input exists, so it is **2026-11-23**.
+- **ICE and Yahoo data are licensed and stay out of git.** ICE allows internal use only
+  and Yahoo's terms do not allow redistribution. Their rows go to `ice.csv` and
+  `yahoo.csv`, which are gitignored. The manifest keeps their hashes. A clone without
+  them can still run the data checks and the curve; anything needing them says so.
 - **Yahoo adjusted closes change after the fact** when a new dividend is paid. The
   snapshot freezes them.
 - FRED rejected one custom User-Agent string over HTTP/2 during setup. The fetcher uses

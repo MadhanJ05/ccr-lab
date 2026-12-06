@@ -53,10 +53,9 @@ def committed_market(base_cfg):
     from ccr.data.snapshot import read_manifest, read_snapshot
 
     snap = resolve_path(base_cfg, "snapshot")
-    raw = read_snapshot(snap)
+    raw = read_snapshot(snap, allow_missing_restricted=True)  # CI has no licensed files
     specs, settings = quality.specs_from_config(base_cfg)
-    asof = pd.Timestamp(read_manifest(snap)["snapshot_date"])
-    exc = quality.run_quality_checks(raw, specs, settings, asof)
+    manifest = read_manifest(snap)
+    exc = quality.run_quality_checks(raw, specs, settings, pd.Timestamp(manifest["snapshot_date"]))
     md = MarketData(quality.clean(raw, exc))
-    vd = md.latest_common_date(base_cfg["data"]["required_for_valuation"])
-    return md, vd
+    return md, pd.Timestamp(manifest["latest_common_date"])

@@ -90,7 +90,7 @@ def load_snapshot(cfg: dict[str, Any]) -> LoadResult:
     snap_dir = resolve_path(cfg, "snapshot")
     manifest = read_manifest(snap_dir)
     asof = pd.Timestamp(manifest["snapshot_date"])
-    raw = read_snapshot(snap_dir)
+    raw = read_snapshot(snap_dir, allow_missing_restricted=True)
     specs, settings = quality.specs_from_config(cfg)
     exc = quality.run_quality_checks(raw, specs, settings, asof=asof)
     clean = quality.clean(raw, exc)[["series_id", "date", "value"]]

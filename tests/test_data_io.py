@@ -15,6 +15,7 @@ from ccr.data.market import CMT_SERIES, MarketData
 from ccr.data.snapshot import (
     SnapshotError,
     latest_common_date,
+    missing_restricted_files,
     read_manifest,
     read_snapshot,
     write_snapshot,
@@ -125,24 +126,69 @@ def committed(base_cfg, tmp_path_factory):
     return cfg, res
 
 
+def _restricted_missing(cfg) -> list[str]:
+    return missing_restricted_files(resolve_path(cfg, "snapshot"))
+
+
 def test_committed_snapshot_integrity(base_cfg):
     snap = resolve_path(base_cfg, "snapshot")
     man = read_manifest(snap)
-    raw = read_snapshot(snap)  # raises on hash mismatch
-    assert set(raw["series_id"]) == set(base_cfg["data"]["series"])
+    raw = read_snapshot(snap, allow_missing_restricted=True)  # raises on hash mismatch
+    missing = set(_restricted_missing(base_cfg))
+    expected = {
+        sid
+        for sid, s in base_cfg["data"]["series"].items()
+        if f"{s.get('file', s['source'])}.csv" not in missing
+    }
+    assert set(raw["series_id"]) == expected
     assert man["latest_common_date"] <= man["snapshot_date"]
+    # only licensed files may be flagged restricted, and they are never public data
+    flagged = {n for n, f in man["files"].items() if f["restricted"]}
+    assert flagged == {"ice.csv", "yahoo.csv"}
 
 
-def test_committed_snapshot_has_no_errors_and_valuation_inputs_present(committed):
+def test_committed_snapshot_has_no_errors_and_curve_inputs_present(committed):
     cfg, res = committed
     assert (res.exceptions["severity"] == "error").sum() == 0
     md = MarketData(store.read_clean(res.db_path))
     man = read_manifest(resolve_path(cfg, "snapshot"))
-    vd = md.latest_common_date(cfg["data"]["required_for_valuation"])
-    assert vd == pd.Timestamp(man["latest_common_date"])
-    yields = md.cmt_par_yields(vd)
+    yields = md.cmt_par_yields(pd.Timestamp(man["latest_common_date"]))
     assert list(yields) == list(CMT_SERIES)
     assert all(0.0 < y < 0.2 for y in yields.values())
+
+
+def test_manifest_valuation_date_matches_clean_data(committed):
+    cfg, res = committed
+    if _restricted_missing(cfg):
+        pytest.skip("licensed files (ICE, Yahoo) not present; run `make data`")
+    md = MarketData(store.read_clean(res.db_path))
+    man = read_manifest(resolve_path(cfg, "snapshot"))
+    vd = md.latest_common_date(cfg["data"]["required_for_valuation"])
+    assert vd == pd.Timestamp(man["latest_common_date"])
+
+
+def test_restricted_files_are_split_out_and_optional(base_cfg, tmp_path):
+    cfg = _mini_cfg(base_cfg, tmp_path)
+    cfg["data"]["series"]["DGS10"] = {
+        **cfg["data"]["series"]["DGS10"],
+        "file": "licensed",
+        "restricted": True,
+    }
+    cfg["data"]["file_licenses"] = {"licensed": "internal use only"}
+    out = write_snapshot(
+        _mini_data(), tmp_path / "snap" / "2025-01-03", cfg, pd.Timestamp("2025-01-03")
+    )
+    man = read_manifest(out)
+    assert man["files"]["licensed.csv"]["restricted"] is True
+    assert man["files"]["licensed.csv"]["license"] == "internal use only"
+    assert man["files"]["fred.csv"]["restricted"] is False
+    assert "DGS10" not in (out / "fred.csv").read_text()
+    (out / "licensed.csv").unlink()
+    assert missing_restricted_files(out) == ["licensed.csv"]
+    with pytest.raises(SnapshotError, match="licensed data, not in git"):
+        read_snapshot(out)
+    part = read_snapshot(out, allow_missing_restricted=True)
+    assert set(part["series_id"]) == {"DGS2"}
 
 
 @pytest.mark.network

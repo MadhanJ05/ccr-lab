@@ -29,6 +29,11 @@ data:
     timeout_s: 60
     retries: 3
 
+  # License notes written to the manifest for restricted files.
+  file_licenses:
+    ice: "ICE Data Indices via FRED: internal use only, redistribution prohibited. Not in git; run `make data`."
+    yahoo: "Yahoo Finance via yfinance: personal use terms, not redistributed. Not in git; run `make data`."
+
   required_for_valuation: [DGS1MO, DGS3MO, DGS6MO, DGS1, DGS2, DGS3, DGS5, DGS7, DGS10,
                            DGS20, DGS30, DEXUSEU, BAMLC0A3CA, BAMLC0A4CBBB, SPY]
 
@@ -39,6 +44,10 @@ data:
   #   stale_days: flag when the value is unchanged for this many consecutive observations
   #   max_lag_bdays: flag when the last observation is older than this many business days
   #                  at snapshot time (H.10 FX is published weekly, so it gets a longer limit)
+  #   file:     snapshot file the series is written to (default: its source)
+  #   restricted: licensed data that must not be redistributed. Written to its own file,
+  #               which is gitignored. ICE licenses its indices for internal use only;
+  #               Yahoo's terms do not allow redistribution.
   series:
     DGS1MO:  {source: fred, description: "Treasury CMT yield, 1 month",  units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
     DGS3MO:  {source: fred, description: "Treasury CMT yield, 3 month",  units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
@@ -53,11 +62,11 @@ data:
     DGS30:   {source: fred, description: "Treasury CMT yield, 30 year",  units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
     SOFR:    {source: fred, description: "Secured Overnight Financing Rate", units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
     DEXUSEU: {source: fred, description: "USD per EUR, H.10 noon buying rate", units: usd_per_eur, calendar: fed, change: logret, range: [0.7, 1.8], max_lag_bdays: 10}
-    BAMLC0A3CA:   {source: fred, description: "ICE BofA US Corporate A option-adjusted spread",   units: percent, calendar: us_bond, change: diff, range: [0.0, 10.0]}
-    BAMLC0A4CBBB: {source: fred, description: "ICE BofA US Corporate BBB option-adjusted spread", units: percent, calendar: us_bond, change: diff, range: [0.0, 15.0]}
-    BAMLH0A0HYM2: {source: fred, description: "ICE BofA US High Yield option-adjusted spread",    units: percent, calendar: us_bond, change: diff, range: [0.0, 30.0]}
-    SPY:     {source: yahoo, ticker: SPY, field: close,     description: "SPDR S&P 500 ETF close", units: usd, calendar: nyse, change: logret, range: [50.0, 5000.0]}
-    SPY_ADJ: {source: yahoo, ticker: SPY, field: adj_close, description: "SPDR S&P 500 ETF close adjusted for dividends", units: usd, calendar: nyse, change: logret, range: [20.0, 5000.0]}
+    BAMLC0A3CA:   {source: fred, file: ice, restricted: true, description: "ICE BofA US Corporate A option-adjusted spread",   units: percent, calendar: us_bond, change: diff, range: [0.0, 10.0]}
+    BAMLC0A4CBBB: {source: fred, file: ice, restricted: true, description: "ICE BofA US Corporate BBB option-adjusted spread", units: percent, calendar: us_bond, change: diff, range: [0.0, 15.0]}
+    BAMLH0A0HYM2: {source: fred, file: ice, restricted: true, description: "ICE BofA US High Yield option-adjusted spread",    units: percent, calendar: us_bond, change: diff, range: [0.0, 30.0]}
+    SPY:     {source: yahoo, restricted: true, ticker: SPY, field: close,     description: "SPDR S&P 500 ETF close", units: usd, calendar: nyse, change: logret, range: [50.0, 5000.0]}
+    SPY_ADJ: {source: yahoo, restricted: true, ticker: SPY, field: adj_close, description: "SPDR S&P 500 ETF close adjusted for dividends", units: usd, calendar: nyse, change: logret, range: [20.0, 5000.0]}
 
 calendars:
   # One-off market closures not covered by the holiday rules.

@@ -8,6 +8,10 @@ __pycache__/
 build/
 dist/
 
+# Licensed market data: kept locally, never committed (see README, "Data licensing")
+data/snapshot/*/ice.csv
+data/snapshot/*/yahoo.csv
+
 # Derived data (rebuilt from data/snapshot/ by `make load`)
 data/ccr.duckdb
 data/ccr.duckdb.wal

@@ -20,7 +20,7 @@ from ccr.curves.risk import cashflow_dv01, cashflow_pv, dv01, key_rate_dv01, par
 from ccr.data import store
 from ccr.data.fetch import fetch_all
 from ccr.data.market import MarketData
-from ccr.data.snapshot import write_snapshot
+from ccr.data.snapshot import read_manifest, write_snapshot
 from ccr.dates import add_months, year_fraction
 
 log = logging.getLogger(__name__)
@@ -62,13 +62,20 @@ def market_data(cfg: dict[str, Any]) -> MarketData:
 
 
 def valuation_date(cfg: dict[str, Any], md: MarketData) -> pd.Timestamp:
-    """Resolve ``cfg['valuation_date']``: an explicit date, or 'auto'."""
+    """Resolve ``cfg['valuation_date']``: an explicit date, or 'auto'.
+
+    'auto' is the manifest's ``latest_common_date``: the latest date on which every
+    required series had a value when the snapshot was taken. Using the manifest keeps the
+    date the same when restricted (licensed) files are not present locally. Every required
+    series that is present must have a clean value on the chosen date.
+    """
     v = cfg.get("valuation_date", "auto")
-    required = list(cfg["data"]["required_for_valuation"])
     if str(v).lower() == "auto":
-        return md.latest_common_date(required)
-    d = pd.Timestamp(v)
-    md.on(d, required)  # raises if anything is missing on that date
+        d = pd.Timestamp(read_manifest(resolve_path(cfg, "snapshot"))["latest_common_date"])
+    else:
+        d = pd.Timestamp(v)
+    present = [s for s in cfg["data"]["required_for_valuation"] if s in md.wide.columns]
+    md.on(d, present)  # raises if a present required series has no clean value on d
     return d
 
 
