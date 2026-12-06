@@ -1,0 +1,28 @@
+series_id,description,check,severity,n_exceptions,first_date,last_date
+BAMLC0A3CA,ICE BofA US Corporate A option-adjusted spread,stale_value,warning,3,2024-07-16,2026-05-22
+BAMLC0A4CBBB,ICE BofA US Corporate BBB option-adjusted spread,outlier_change,warning,2,2025-04-03,2025-04-04
+BAMLC0A4CBBB,ICE BofA US Corporate BBB option-adjusted spread,stale_value,warning,3,2024-06-19,2026-08-18
+BAMLH0A0HYM2,ICE BofA US High Yield option-adjusted spread,outlier_change,warning,4,2024-08-02,2025-05-12
+DEXUSEU,"USD per EUR, H.10 noon buying rate",missing_business_day,warning,8,2014-12-26,2021-01-20
+DEXUSEU,"USD per EUR, H.10 noon buying rate",outlier_change,warning,3,2020-03-12,2025-03-05
+DGS1,"Treasury CMT yield, 1 year",outlier_change,warning,25,2019-08-01,2025-08-01
+DGS1,"Treasury CMT yield, 1 year",stale_value,warning,31,2011-12-22,2021-09-27
+DGS1MO,"Treasury CMT yield, 1 month",outlier_change,warning,55,2013-10-08,2025-06-26
+DGS1MO,"Treasury CMT yield, 1 month",stale_value,warning,26,2010-02-25,2026-05-21
+DGS2,"Treasury CMT yield, 2 year",outlier_change,warning,11,2014-03-19,2023-03-13
+DGS2,"Treasury CMT yield, 2 year",stale_value,warning,10,2012-05-04,2021-05-10
+DGS20,"Treasury CMT yield, 20 year",outlier_change,warning,1,2020-03-17,2020-03-17
+DGS3,"Treasury CMT yield, 3 year",outlier_change,warning,7,2013-09-18,2022-06-13
+DGS3,"Treasury CMT yield, 3 year",stale_value,warning,1,2020-09-11,2020-09-11
+DGS30,"Treasury CMT yield, 30 year",outlier_change,warning,2,2020-03-06,2020-03-10
+DGS3MO,"Treasury CMT yield, 3 month",outlier_change,warning,29,2017-12-26,2024-09-18
+DGS3MO,"Treasury CMT yield, 3 month",stale_value,warning,39,2010-04-09,2025-03-19
+DGS6MO,"Treasury CMT yield, 6 month",outlier_change,warning,28,2013-10-15,2026-11-10
+DGS6MO,"Treasury CMT yield, 6 month",stale_value,warning,45,2010-01-19,2021-10-12
+DGS7,"Treasury CMT yield, 7 year",outlier_change,warning,2,2013-07-05,2021-02-25
+SOFR,Secured Overnight Financing Rate,outlier_change,warning,63,2018-06-29,2026-09-17
+SOFR,Secured Overnight Financing Rate,stale_value,warning,28,2018-09-06,2024-05-02
+SPY,SPDR S&P 500 ETF close,outlier_change,warning,27,2011-08-04,2025-04-09
+SPY_ADJ,SPDR S&P 500 ETF close adjusted for dividends,outlier_change,warning,32,2011-08-04,2025-04-09
+DGS10-DGS2,curve shape flag,curve_inversion,info,544,2019-08-27,2024-09-05
+DGS10-DGS3MO,curve shape flag,curve_inversion,info,738,2019-03-22,2025-10-16

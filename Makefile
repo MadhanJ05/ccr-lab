@@ -3,6 +3,7 @@
 #   make install   create .venv and install pinned dependencies
 #   make data      download fresh market data into a new snapshot (needs internet)
 #   make load      snapshot -> DuckDB tables and data-quality report
+#   make curve     bootstrap the curve, write curve tables and figure
 #   make test      run the test suite
 #   make lint      ruff lint and format check
 #   make run       run every offline stage from the snapshot
@@ -31,7 +32,7 @@ data:
 load:
 	$(PYTHON) -m ccr load --config $(CONFIG)
 
-curve:  # added with the curve module
+curve:
 	$(PYTHON) -m ccr curve --config $(CONFIG)
 
 test:

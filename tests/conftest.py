@@ -42,3 +42,21 @@ def to_long(series: dict[str, pd.Series], source: str = "fred") -> pd.DataFrame:
         for sid, s in series.items()
     ]
     return pd.concat(frames, ignore_index=True)
+
+
+@pytest.fixture(scope="session")
+def committed_market(base_cfg):
+    """Clean market data from the committed snapshot and the resolved valuation date."""
+    from ccr.config import resolve_path
+    from ccr.data import quality
+    from ccr.data.market import MarketData
+    from ccr.data.snapshot import read_manifest, read_snapshot
+
+    snap = resolve_path(base_cfg, "snapshot")
+    raw = read_snapshot(snap)
+    specs, settings = quality.specs_from_config(base_cfg)
+    asof = pd.Timestamp(read_manifest(snap)["snapshot_date"])
+    exc = quality.run_quality_checks(raw, specs, settings, asof)
+    md = MarketData(quality.clean(raw, exc))
+    vd = md.latest_common_date(base_cfg["data"]["required_for_valuation"])
+    return md, vd
