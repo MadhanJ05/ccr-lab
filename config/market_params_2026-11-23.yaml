@@ -1,0 +1,160 @@
+# Market parameters for the valuation date below, derived from the data snapshot by
+# `python -m ccr calibrate` (make calibrate). Do not edit by hand.
+#
+# The engine reads these values instead of the raw data. Credit spreads and SPY prices are
+# licensed (ICE, Yahoo) and are not in git; this file carries only the derived inputs, each
+# with its source, as-of date and the SHA-256 of the raw file it came from.
+valuation_date: '2026-11-23'
+snapshot: data/snapshot/2026-12-06
+calibration_window:
+  start: '2023-11-23'
+  end: '2026-11-23'
+parameters:
+  hw_a:
+    value: 0.022870218522611077
+    units: 1/year
+    description: Hull-White mean reversion
+    source: Treasury CMT yields, FRED (H.15)
+    asof: '2026-11-23'
+    method: least squares fit of sigma*B(tau)/tau to the annualized vol of daily zero-rate changes at
+      [2.0, 3.0, 5.0, 7.0, 10.0] years; zero rates bootstrapped daily from CMT yields; daily data 2023-11-23
+      to 2026-11-23
+    raw_files:
+      fred.csv: 69444b6fa408d43e664ead4ffcbe1b940d2d400abc4175b485e08db53f7bca29
+  hw_sigma:
+    value: 0.009369885055336584
+    units: decimal per sqrt(year)
+    description: Hull-White short-rate volatility (normal)
+    source: Treasury CMT yields, FRED (H.15)
+    asof: '2026-11-23'
+    method: least squares fit of sigma*B(tau)/tau to the annualized vol of daily zero-rate changes at
+      [2.0, 3.0, 5.0, 7.0, 10.0] years; zero rates bootstrapped daily from CMT yields; daily data 2023-11-23
+      to 2026-11-23
+    raw_files:
+      fred.csv: 69444b6fa408d43e664ead4ffcbe1b940d2d400abc4175b485e08db53f7bca29
+  fx_spot:
+    value: 1.0894
+    units: USD per EUR
+    description: EUR/USD spot
+    source: USD per EUR, H.10 noon buying rate (DEXUSEU), FRED
+    asof: '2026-11-23'
+    method: value on valuation date
+    raw_files:
+      fred.csv: 69444b6fa408d43e664ead4ffcbe1b940d2d400abc4175b485e08db53f7bca29
+  equity_spot:
+    value: 722.2899780273438
+    units: USD
+    description: SPY close
+    source: SPDR S&P 500 ETF close (SPY), Yahoo Finance via yfinance
+    asof: '2026-11-23'
+    method: value on valuation date
+    raw_files:
+      yahoo.csv: 73025c02a9e387d0221375d581bf8f08c5d230ba1829904bdcf02a4d1db24b35
+  spread_bbb:
+    value: 0.012
+    units: decimal
+    description: BBB credit spread (CDS proxy for counterparty A)
+    source: ICE BofA BBB US Corporate Index Option-Adjusted Spread (BAMLC0A4CBBB), FRED
+    asof: '2026-11-23'
+    method: value on valuation date, percent / 100
+    raw_files:
+      ice.csv: 57071517739e640ff852800d7fff95d611eb693db173d94e46430577ed9757e7
+  spread_a:
+    value: 0.008
+    units: decimal
+    description: A credit spread (CDS proxy for counterparty B)
+    source: ICE BofA Single-A US Corporate Index Option-Adjusted Spread (BAMLC0A3CA), FRED
+    asof: '2026-11-23'
+    method: value on valuation date, percent / 100
+    raw_files:
+      ice.csv: 57071517739e640ff852800d7fff95d611eb693db173d94e46430577ed9757e7
+  fx_vol:
+    value: 0.066034628907473
+    units: decimal per sqrt(year)
+    description: EUR/USD volatility
+    source: USD per EUR, H.10 noon buying rate (DEXUSEU), FRED
+    asof: '2026-11-23'
+    method: std of daily log returns x sqrt(252); daily data 2023-11-23 to 2026-11-23
+    raw_files:
+      fred.csv: 69444b6fa408d43e664ead4ffcbe1b940d2d400abc4175b485e08db53f7bca29
+  equity_vol:
+    value: 0.15860774166604044
+    units: decimal per sqrt(year)
+    description: SPY volatility
+    source: SPDR S&P 500 ETF close adjusted for dividends (SPY_ADJ), Yahoo Finance via yfinance
+    asof: '2026-11-23'
+    method: std of daily log returns of the adjusted close x sqrt(252); daily data 2023-11-23 to 2026-11-23
+    raw_files:
+      yahoo.csv: 73025c02a9e387d0221375d581bf8f08c5d230ba1829904bdcf02a4d1db24b35
+  equity_dividend_yield:
+    value: 0.010672426117548312
+    units: decimal per year (continuous)
+    description: SPY dividend yield
+    source: SPDR S&P 500 ETF close (SPY), Yahoo Finance via yfinance and SPDR S&P 500 ETF close adjusted
+      for dividends (SPY_ADJ), Yahoo Finance via yfinance
+    asof: '2026-11-23'
+    method: trailing 1-year log return of adjusted close minus close
+    raw_files:
+      yahoo.csv: 73025c02a9e387d0221375d581bf8f08c5d230ba1829904bdcf02a4d1db24b35
+correlation:
+  factors:
+  - rates
+  - fx
+  - equity
+  matrix:
+  - - 1.0
+    - -0.32230441611156363
+    - 0.08636660715873744
+  - - -0.32230441611156363
+    - 1.0
+    - 0.05414430293020282
+  - - 0.08636660715873744
+    - 0.05414430293020282
+    - 1.0
+  method: 'Pearson correlation of daily changes on 745 common dates (daily data 2023-11-23 to 2026-11-23):
+    2Y zero rate change (rate factor proxy), EUR/USD log return, SPY adjusted log return'
+  asof: '2026-11-23'
+  raw_files:
+    fred.csv: 69444b6fa408d43e664ead4ffcbe1b940d2d400abc4175b485e08db53f7bca29
+    yahoo.csv: 73025c02a9e387d0221375d581bf8f08c5d230ba1829904bdcf02a4d1db24b35
+hw_vol_fit:
+- tenor_years: 0.25
+  hist_vol_bp: 33.422081980353305
+  model_vol_bp: 93.43149618534991
+  used_in_fit: false
+- tenor_years: 0.5
+  hist_vol_bp: 40.820249770554824
+  model_vol_bp: 93.16515846929659
+  used_in_fit: false
+- tenor_years: 1.0
+  hist_vol_bp: 65.47471783441111
+  model_vol_bp: 92.63551561940903
+  used_in_fit: false
+- tenor_years: 2.0
+  hist_vol_bp: 89.94846461695806
+  model_vol_bp: 91.58823973841817
+  used_in_fit: true
+- tenor_years: 3.0
+  hist_vol_bp: 90.52304687197126
+  model_vol_bp: 90.55675026884226
+  used_in_fit: true
+- tenor_years: 5.0
+  hist_vol_bp: 90.19273298610283
+  model_vol_bp: 88.54006458197956
+  used_in_fit: true
+- tenor_years: 7.0
+  hist_vol_bp: 88.54717604532523
+  model_vol_bp: 86.58337447335518
+  used_in_fit: true
+- tenor_years: 10.0
+  hist_vol_bp: 81.8088590347298
+  model_vol_bp: 83.75645498452086
+  used_in_fit: true
+- tenor_years: 20.0
+  hist_vol_bp: 81.20239897085057
+  model_vol_bp: 75.19509752823852
+  used_in_fit: false
+- tenor_years: 30.0
+  hist_vol_bp: 77.7226556199578
+  model_vol_bp: 67.80056502903422
+  used_in_fit: false

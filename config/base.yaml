@@ -18,6 +18,7 @@ valuation_date: auto
 paths:
   snapshot: data/snapshot/2026-12-06
   duckdb: data/ccr.duckdb
+  market_params: config/market_params_2026-11-23.yaml   # written by `make calibrate`
   reports: reports
   sql: sql
 
@@ -62,9 +63,9 @@ data:
     DGS30:   {source: fred, description: "Treasury CMT yield, 30 year",  units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
     SOFR:    {source: fred, description: "Secured Overnight Financing Rate", units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
     DEXUSEU: {source: fred, description: "USD per EUR, H.10 noon buying rate", units: usd_per_eur, calendar: fed, change: logret, range: [0.7, 1.8], max_lag_bdays: 10}
-    BAMLC0A3CA:   {source: fred, file: ice, restricted: true, description: "ICE BofA US Corporate A option-adjusted spread",   units: percent, calendar: us_bond, change: diff, range: [0.0, 10.0]}
-    BAMLC0A4CBBB: {source: fred, file: ice, restricted: true, description: "ICE BofA US Corporate BBB option-adjusted spread", units: percent, calendar: us_bond, change: diff, range: [0.0, 15.0]}
-    BAMLH0A0HYM2: {source: fred, file: ice, restricted: true, description: "ICE BofA US High Yield option-adjusted spread",    units: percent, calendar: us_bond, change: diff, range: [0.0, 30.0]}
+    BAMLC0A3CA:   {source: fred, file: ice, restricted: true, description: "ICE BofA Single-A US Corporate Index Option-Adjusted Spread", units: percent, calendar: us_bond, change: diff, range: [0.0, 10.0]}
+    BAMLC0A4CBBB: {source: fred, file: ice, restricted: true, description: "ICE BofA BBB US Corporate Index Option-Adjusted Spread", units: percent, calendar: us_bond, change: diff, range: [0.0, 15.0]}
+    BAMLH0A0HYM2: {source: fred, file: ice, restricted: true, description: "ICE BofA US High Yield Index Option-Adjusted Spread", units: percent, calendar: us_bond, change: diff, range: [0.0, 30.0]}
     SPY:     {source: yahoo, restricted: true, ticker: SPY, field: close,     description: "SPDR S&P 500 ETF close", units: usd, calendar: nyse, change: logret, range: [50.0, 5000.0]}
     SPY_ADJ: {source: yahoo, restricted: true, ticker: SPY, field: adj_close, description: "SPDR S&P 500 ETF close adjusted for dividends", units: usd, calendar: nyse, change: logret, range: [20.0, 5000.0]}
 
@@ -98,3 +99,29 @@ curve:
   swap_fixed_daycount: "30/360"
   swap_fixed_freq_months: 6
   longest_trade_years: 10     # longest trade in the portfolio (10Y receiver swap); marked on the curve figure
+
+calibration:
+  window_years: 3             # history used for vols and correlations
+  periods_per_year: 252       # annualization of daily changes
+  hw_fit_tenors: [2, 3, 5, 7, 10]                       # zero-rate tenors the HW vol fit uses
+  hw_report_tenors: [0.25, 0.5, 1, 2, 3, 5, 7, 10, 20, 30]  # tenors shown in the fit table
+  rate_proxy_tenor: 2         # zero-rate tenor whose daily changes stand in for the rate factor
+  dividend_window_years: 1
+
+# Model inputs. null means "use the calibrated value from paths.market_params".
+models:
+  hw: {a: null, sigma: null}
+  fx:
+    vol: null
+    # Flat EUR rate: euro short-term rate (ESTR) on 2026-11-23 = 2.443% (ACT/360), from the
+    # ECB via FRED series ECBESTRVOLWGTTRMDMNRT. Converted to continuous ACT/365F in code.
+    eur_rate_estr_pct: 2.443
+  equity: {vol: null, dividend_yield: null}
+  correlation: null           # or a 3x3 matrix ordered (rates, fx, equity)
+
+simulation:
+  n_paths: 10000              # antithetic pairs: 5,000 independent draws
+  antithetic: true
+  horizon_years: 10
+  weekly_until_years: 0.25    # weekly grid to 3M, then monthly
+  martingale_check_times: [0.25, 1, 2, 5, 9.5]   # t values for the D(0,t)P(t,T) check

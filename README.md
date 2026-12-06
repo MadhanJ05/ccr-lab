@@ -6,8 +6,8 @@ derivatives, and compute EE, PFE, EEPE and CVA with netting and collateral. Mark
 real (FRED, Yahoo Finance) and frozen in a snapshot so every number can be regenerated.
 
 **Status: Phase 1 in progress.** Done: data layer with data-quality checks, Treasury yield
-curve. Next: risk factor models (Hull-White, FX and equity), products, exposure engine,
-CVA. This README will carry the full results once Phase 1 is complete.
+curve, risk factor models (Hull-White, FX, equity). Next: products, exposure engine, CVA.
+This README will carry the full results once Phase 1 is complete.
 
 ## Yield curve (valuation date 2026-11-23)
 
@@ -18,6 +18,37 @@ bond-equivalent yields, 2Y to 30Y as semiannual par bonds, log-linear discount f
 Every input reprices to within 1e-11 bp. The independent check is a round trip from a known
 curve, recovered to 1e-13. Method, worked example and validation:
 [docs/notes/curves.md](docs/notes/curves.md).
+
+## Risk factor models
+
+![Simulated risk factors](reports/figures/risk_factors.png)
+
+USD rates follow Hull-White one factor, fitted exactly to the Treasury curve and simulated
+with an exact Gaussian step for the short rate and its integral, so bond prices and
+pathwise discount factors carry no discretization error. EUR/USD and SPY follow
+correlated GBMs under the USD risk-neutral measure. Volatilities and correlations are
+calibrated to 3 years of daily history (real-world, the standard for PFE):
+
+- Hull-White a = 0.0229, sigma = 93.7 bp, fitted to zero-rate vols from 2Y to 10Y (RMSE
+  1.6 bp). Bills are left out because their low vol would force a < 0.
+- EUR/USD vol 6.6%, SPY vol 15.9%; rates/FX correlation -0.32.
+- Martingale tests on 10,000 antithetic paths: discounted bonds (487 checks), FX and SPY
+  all within 1.62 standard errors.
+
+10,000 paths on 132 dates take about 0.6 seconds. Formulas, calibration table, worked
+example and limitations: [docs/notes/models.md](docs/notes/models.md).
+
+## Market inputs (2026-11-23)
+
+The engine reads its derived inputs from
+[config/market_params_2026-11-23.yaml](config/market_params_2026-11-23.yaml). Each value
+carries its source, as-of date and the SHA-256 of the raw file it came from. The two
+counterparty credit spreads, used as CDS proxies for CVA:
+
+| Counterparty | Spread | Series |
+|---|---|---|
+| A (hedge fund) | 1.20% | ICE BofA BBB US Corporate Index Option-Adjusted Spread (BAMLC0A4CBBB), via FRED, 2026-11-23 |
+| B (corporate) | 0.80% | ICE BofA Single-A US Corporate Index Option-Adjusted Spread (BAMLC0A3CA), via FRED, 2026-11-23 |
 
 ## Data and data quality
 
@@ -35,6 +66,10 @@ make data      # download licensed series locally (see below); needs internet
 make all       # lint, tests, and every stage from the snapshot
 ```
 
+`make data` is optional: `make all` runs from the committed snapshot and the committed
+market parameters file. With the licensed files present, `make calibrate` regenerates
+that file, byte for byte.
+
 ## Data licensing
 
 The snapshot in `data/snapshot/2026-12-06/` commits only public data: Treasury yields and
@@ -46,7 +81,10 @@ USD/EUR (Federal Reserve) and SOFR (New York Fed). Two sources are kept out of g
 
 `make data` downloads them into a new local snapshot. The manifest stores their SHA-256
 hashes, so a local copy can be checked against the one used for the published results.
-Without them, the tests and the curve still run: one test that needs them is skipped.
+Only derived values (the two spreads on the valuation date, SPY spot, vols, correlations)
+are committed, in the market parameters file above. No spread or price history is in git.
+Without the licensed files every stage still runs; the two tests that recompute values from
+them are skipped.
 
 The MIT license in `LICENSE` covers the code. The data belongs to its sources and is used
 under their own terms.
@@ -54,10 +92,11 @@ under their own terms.
 ## Repository layout
 
 ```
-config/        run configuration (series registry, data-quality thresholds, curve settings)
+config/        run configuration and the market parameters file
 data/snapshot/ frozen market data with a hashed manifest
 sql/           report queries run against DuckDB
-src/ccr/       data/ (fetch, snapshot, quality, store), curves/ (bootstrap, curve, risk)
+src/ccr/       data/ (fetch, snapshot, quality, store), curves/ (bootstrap, curve, risk),
+               models/ (Hull-White, scenario simulation, calibration, market parameters)
 tests/         pytest suite
 reports/       generated figures and tables
 docs/notes/    plain-English notes per module

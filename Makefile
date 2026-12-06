@@ -4,6 +4,8 @@
 #   make data      download fresh market data into a new snapshot (needs internet)
 #   make load      snapshot -> DuckDB tables and data-quality report
 #   make curve     bootstrap the curve, write curve tables and figure
+#   make calibrate derive config/market_params_<date>.yaml (needs `make data` first)
+#   make models    simulate risk factors, martingale checks, fan chart
 #   make test      run the test suite
 #   make lint      ruff lint and format check
 #   make run       run every offline stage from the snapshot
@@ -13,7 +15,7 @@ PYTHON ?= .venv/bin/python
 CONFIG ?= config/base.yaml
 UV := $(shell command -v uv 2>/dev/null)
 
-.PHONY: install data load curve test lint format run all clean
+.PHONY: install data load curve calibrate models test lint format run all clean
 
 install:
 ifdef UV
@@ -34,6 +36,12 @@ load:
 
 curve:
 	$(PYTHON) -m ccr curve --config $(CONFIG)
+
+calibrate:
+	$(PYTHON) -m ccr calibrate --config $(CONFIG)
+
+models:
+	$(PYTHON) -m ccr models --config $(CONFIG)
 
 test:
 	$(PYTHON) -m pytest -q

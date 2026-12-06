@@ -1,0 +1,10 @@
+name,value,units,source,asof
+hw_a,0.022870219,1/year,"Treasury CMT yields, FRED (H.15)",2026-11-23
+hw_sigma,0.0093698851,decimal per sqrt(year),"Treasury CMT yields, FRED (H.15)",2026-11-23
+fx_spot,1.0894,USD per EUR,"USD per EUR, H.10 noon buying rate (DEXUSEU), FRED",2026-11-23
+equity_spot,722.28998,USD,"SPDR S&P 500 ETF close (SPY), Yahoo Finance via yfinance",2026-11-23
+spread_bbb,0.012,decimal,"ICE BofA BBB US Corporate Index Option-Adjusted Spread (BAMLC0A4CBBB), FRED",2026-11-23
+spread_a,0.008,decimal,"ICE BofA Single-A US Corporate Index Option-Adjusted Spread (BAMLC0A3CA), FRED",2026-11-23
+fx_vol,0.066034629,decimal per sqrt(year),"USD per EUR, H.10 noon buying rate (DEXUSEU), FRED",2026-11-23
+equity_vol,0.15860774,decimal per sqrt(year),"SPDR S&P 500 ETF close adjusted for dividends (SPY_ADJ), Yahoo Finance via yfinance",2026-11-23
+equity_dividend_yield,0.010672426,decimal per year (continuous),"SPDR S&P 500 ETF close (SPY), Yahoo Finance via yfinance and SPDR S&P 500 ETF close adjusted for dividends (SPY_ADJ), Yahoo Finance via yfinance",2026-11-23

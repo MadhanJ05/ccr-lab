@@ -20,8 +20,13 @@ from ccr.curves.risk import cashflow_dv01, cashflow_pv, dv01, key_rate_dv01, par
 from ccr.data import store
 from ccr.data.fetch import fetch_all
 from ccr.data.market import MarketData
-from ccr.data.snapshot import read_manifest, write_snapshot
+from ccr.data.snapshot import missing_restricted_files, read_manifest, write_snapshot
 from ccr.dates import add_months, year_fraction
+from ccr.models.calibration import calibrate
+from ccr.models.checks import lognormal_martingale_table, martingale_table
+from ccr.models.hull_white import HullWhite
+from ccr.models.params import MarketParams, model_inputs
+from ccr.models.scenario import Scenarios, simulate, time_grid
 
 log = logging.getLogger(__name__)
 
@@ -160,7 +165,83 @@ def stage_curve(cfg: dict[str, Any], md: MarketData | None = None) -> BootstrapR
     return res
 
 
+def stage_calibrate(cfg: dict[str, Any]) -> MarketParams:
+    """Derive the market parameters file from the snapshot (needs the licensed files)."""
+    snap = resolve_path(cfg, "snapshot")
+    missing = missing_restricted_files(snap)
+    if missing:
+        raise RuntimeError(
+            f"calibration needs the licensed files {missing}; run `make data` to download them"
+        )
+    stage_load(cfg)
+    md = market_data(cfg)
+    vd = valuation_date(cfg, md)
+    mp = calibrate(cfg, md, vd, read_manifest(snap), cfg["paths"]["snapshot"])
+    out = mp.to_yaml(resolve_path(cfg, "market_params"))
+    log.info("market parameters written to %s", out)
+    return mp
+
+
+def load_market_params(cfg: dict[str, Any], vd: pd.Timestamp) -> MarketParams:
+    """Read the committed market parameters and check they belong to ``vd``."""
+    mp = MarketParams.from_yaml(resolve_path(cfg, "market_params"))
+    if pd.Timestamp(mp.valuation_date) != vd:
+        raise ValueError(
+            f"market parameters are for {mp.valuation_date}, valuation date is {vd:%Y-%m-%d}; "
+            "run `make calibrate` or point paths.market_params at the right file"
+        )
+    return mp
+
+
+def build_model(cfg: dict[str, Any], curve_res: BootstrapResult) -> tuple[HullWhite, Any]:
+    """Hull-White model on the curve plus the resolved model inputs."""
+    mp = load_market_params(cfg, curve_res.valuation_date)
+    inputs = model_inputs(cfg, mp)
+    if inputs.overrides:
+        log.warning("config overrides in use: %s", ", ".join(inputs.overrides))
+    return HullWhite(inputs.a, inputs.sigma, curve_res.curve), inputs
+
+
+def stage_models(cfg: dict[str, Any], curve_res: BootstrapResult | None = None) -> Scenarios:
+    """Simulate the risk factors and write the martingale checks and the fan chart."""
+    curve_res = curve_res or stage_curve(cfg)
+    hw, inputs = build_model(cfg, curve_res)
+    scfg = cfg["simulation"]
+    times = time_grid(float(scfg["horizon_years"]), float(scfg["weekly_until_years"]))
+    sc = simulate(
+        hw,
+        inputs.fx,
+        inputs.equity,
+        inputs.corr,
+        times,
+        int(scfg["n_paths"]),
+        int(cfg["seed"]),
+        bool(scfg["antithetic"]),
+    )
+    tables = reports_dir(cfg, "tables")
+    mp = load_market_params(cfg, curve_res.valuation_date)
+    mp.summary().to_csv(tables / "market_params.csv", index=False, float_format="%.8g")
+    pd.DataFrame(mp.hw_vol_fit).to_csv(tables / "hw_vol_fit.csv", index=False, float_format="%.4f")
+    mt = martingale_table(sc, scfg["martingale_check_times"], list(range(11, 31)))
+    mt.to_csv(tables / "martingale_test.csv", index=False, float_format="%.10g")
+    lm = lognormal_martingale_table(sc)
+    lm.to_csv(tables / "fx_equity_martingale.csv", index=False, float_format="%.10g")
+    plots.plot_risk_factors(
+        sc, curve_res.valuation_date, reports_dir(cfg, "figures") / "risk_factors.png"
+    )
+    log.info(
+        "simulated %d paths x %d times; max |z|: bonds %.2f, FX %.2f, equity %.2f",
+        sc.n_paths,
+        len(times),
+        mt["z"].abs().max(),
+        lm["fx_z"].abs().max(),
+        lm["equity_z"].abs().max(),
+    )
+    return sc
+
+
 def stage_all(cfg: dict[str, Any]) -> None:
     """Every offline stage, in order."""
     stage_load(cfg)
-    stage_curve(cfg)
+    res = stage_curve(cfg)
+    stage_models(cfg, res)

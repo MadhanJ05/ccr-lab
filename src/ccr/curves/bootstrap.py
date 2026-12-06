@@ -92,8 +92,13 @@ def bootstrap_treasury(
     valuation_date: str | pd.Timestamp,
     par_yields: Mapping[str, float],
     interpolation: Interpolation = "log_linear",
+    report: bool = True,
 ) -> BootstrapResult:
-    """Bootstrap a ``DiscountCurve`` from CMT yields keyed by tenor label ('1M' ... '30Y')."""
+    """Bootstrap a ``DiscountCurve`` from CMT yields keyed by tenor label ('1M' ... '30Y').
+
+    With ``report=False`` the repricing and grid tables are skipped (faster, for daily
+    curves in calibration).
+    """
     val = to_timestamp(valuation_date)
     quotes = sorted(((tenor_to_months(k), k, float(v)) for k, v in par_yields.items()))
     months = [m for m, _, _ in quotes]
@@ -139,6 +144,8 @@ def bootstrap_treasury(
     knot_p = np.r_[bill_p, p[2:]]
     order = np.argsort(knot_t)
     curve = DiscountCurve(knot_t[order], knot_p[order], interpolation)
+    if not report:
+        return BootstrapResult(curve, val, pd.DataFrame(), pd.DataFrame())
 
     # Repricing, using the curve object (not the bootstrap arrays) as an independent check.
     grid_rows = []

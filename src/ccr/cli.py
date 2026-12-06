@@ -4,6 +4,8 @@ Commands
     fetch   download fresh market data into a new snapshot folder (needs internet)
     load    snapshot -> DuckDB tables and data-quality report
     curve   bootstrap the Treasury curve, write repricing tables and the curve figure
+    calibrate  derive config/market_params_<date>.yaml (needs the licensed data)
+    models  simulate the risk factors, write martingale checks and the fan chart
     run     everything that runs offline from the snapshot (load, curve, ...)
 """
 
@@ -23,6 +25,8 @@ def main(argv: list[str] | None = None) -> int:
         ("fetch", "download market data into a new snapshot (needs internet)"),
         ("load", "load the snapshot into DuckDB and run data-quality checks"),
         ("curve", "bootstrap the Treasury curve and write curve reports"),
+        ("calibrate", "derive the market parameters file (needs the licensed data)"),
+        ("models", "simulate the risk factors and run the martingale checks"),
         ("run", "run every offline stage from the snapshot"),
     ]:
         p = sub.add_parser(name, help=help_text)
@@ -51,6 +55,11 @@ def main(argv: list[str] | None = None) -> int:
         res = pipeline.stage_curve(cfg)
         print(f"Curve on {res.valuation_date:%Y-%m-%d}, {res.curve}")
         print(f"max repricing error: {res.max_abs_error_bp:.2e} bp")
+    elif args.command == "calibrate":
+        mp = pipeline.stage_calibrate(cfg)
+        print(mp.summary().to_string(index=False))
+    elif args.command == "models":
+        pipeline.stage_models(cfg)
     elif args.command == "run":
         pipeline.stage_all(cfg)
     print(f"[{args.command}] done in {time.perf_counter() - t0:.1f}s")

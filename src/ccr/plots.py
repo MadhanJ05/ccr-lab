@@ -188,3 +188,58 @@ def plot_curve(
         )
         fig.tight_layout()
         return save(fig, path)
+
+
+# Sequential blue steps for percentile bands (light = outer band).
+BAND_OUTER = "#cce3fd"
+BAND_INNER = "#84b9f3"
+BAND_LINE = "#1b64be"
+
+
+def _fan(ax, t, paths, scale: float = 1.0) -> None:
+    q = np.percentile(paths * scale, [2.5, 25, 50, 75, 97.5], axis=0)
+    ax.fill_between(t, q[0], q[4], color=BAND_OUTER, lw=0, label="95% band")
+    ax.fill_between(t, q[1], q[3], color=BAND_INNER, lw=0, label="50% band")
+    ax.plot(t, q[2], color=BAND_LINE, lw=1.6, label="Median")
+    for val, lab in [(q[4][-1], "97.5%"), (q[2][-1], "50%"), (q[0][-1], "2.5%")]:
+        ax.annotate(
+            lab,
+            (t[-1], val),
+            xytext=(4, 0),
+            textcoords="offset points",
+            va="center",
+            fontsize=7.5,
+            color=INK_2,
+            annotation_clip=False,
+        )
+    ax.set_xlim(0, t[-1])
+    ax.set_xlabel("Horizon (years)")
+
+
+def plot_risk_factors(sc, valuation_date, path: Path) -> Path:
+    """Fan charts of the simulated short rate, EUR/USD and SPY (one y-axis per panel)."""
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(1, 3, figsize=(12, 3.8))
+        t = sc.times
+        _fan(axes[0], t, sc.short_rate(), 100.0)
+        axes[0].set_ylabel("Short rate (%)")
+        axes[0].set_title("USD short rate (Hull-White)")
+        axes[0].legend(loc="upper left")
+        _fan(axes[1], t, sc.fx)
+        axes[1].set_ylabel("USD per EUR")
+        axes[1].set_title("EUR/USD")
+        _fan(axes[2], t, sc.equity)
+        axes[2].set_ylabel("USD")
+        axes[2].set_title("SPY")
+        fig.suptitle(
+            f"{sc.n_paths:,} simulated paths from {valuation_date:%Y-%m-%d}; "
+            f"Hull-White a = {sc.model.a:.4f}, sigma = {1e4 * sc.model.sigma:.0f} bp; "
+            f"FX vol {100 * sc.fx_spec.vol:.1f}%, SPY vol {100 * sc.eq_spec.vol:.1f}%",
+            x=0.01,
+            ha="left",
+            fontsize=9,
+            color=INK_2,
+            y=0.0,
+        )
+        fig.tight_layout()
+        return save(fig, path)

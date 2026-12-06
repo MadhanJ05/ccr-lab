@@ -1,8 +1,8 @@
 series_id,description,check,severity,n_exceptions,first_date,last_date
-BAMLC0A3CA,ICE BofA US Corporate A option-adjusted spread,stale_value,warning,3,2024-07-16,2026-05-22
-BAMLC0A4CBBB,ICE BofA US Corporate BBB option-adjusted spread,outlier_change,warning,2,2025-04-03,2025-04-04
-BAMLC0A4CBBB,ICE BofA US Corporate BBB option-adjusted spread,stale_value,warning,3,2024-06-19,2026-08-18
-BAMLH0A0HYM2,ICE BofA US High Yield option-adjusted spread,outlier_change,warning,4,2024-08-02,2025-05-12
+BAMLC0A3CA,ICE BofA Single-A US Corporate Index Option-Adjusted Spread,stale_value,warning,3,2024-07-16,2026-05-22
+BAMLC0A4CBBB,ICE BofA BBB US Corporate Index Option-Adjusted Spread,outlier_change,warning,2,2025-04-03,2025-04-04
+BAMLC0A4CBBB,ICE BofA BBB US Corporate Index Option-Adjusted Spread,stale_value,warning,3,2024-06-19,2026-08-18
+BAMLH0A0HYM2,ICE BofA US High Yield Index Option-Adjusted Spread,outlier_change,warning,4,2024-08-02,2025-05-12
 DEXUSEU,"USD per EUR, H.10 noon buying rate",missing_business_day,warning,8,2014-12-26,2021-01-20
 DEXUSEU,"USD per EUR, H.10 noon buying rate",outlier_change,warning,3,2020-03-12,2025-03-05
 DGS1,"Treasury CMT yield, 1 year",outlier_change,warning,25,2019-08-01,2025-08-01
