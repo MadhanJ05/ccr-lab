@@ -1,0 +1,227 @@
+{
+  "snapshot_date": "2026-12-06",
+  "fetched_at_utc": "2026-12-06T22:28:48Z",
+  "history_start": "2010-01-01",
+  "latest_common_date": "2026-11-23",
+  "required_for_valuation": [
+    "DGS1MO",
+    "DGS3MO",
+    "DGS6MO",
+    "DGS1",
+    "DGS2",
+    "DGS3",
+    "DGS5",
+    "DGS7",
+    "DGS10",
+    "DGS20",
+    "DGS30",
+    "DEXUSEU",
+    "BAMLC0A3CA",
+    "BAMLC0A4CBBB",
+    "SPY"
+  ],
+  "files": {
+    "fred.csv": {
+      "sha256": "69444b6fa408d43e664ead4ffcbe1b940d2d400abc4175b485e08db53f7bca29",
+      "rows": 55223,
+      "source": "fred",
+      "restricted": false
+    },
+    "ice.csv": {
+      "sha256": "57071517739e640ff852800d7fff95d611eb693db173d94e46430577ed9757e7",
+      "rows": 2382,
+      "source": "fred",
+      "restricted": true,
+      "license": "ICE Data Indices via FRED: internal use only, redistribution prohibited. Not in git; run `make data`."
+    },
+    "yahoo.csv": {
+      "sha256": "73025c02a9e387d0221375d581bf8f08c5d230ba1829904bdcf02a4d1db24b35",
+      "rows": 8514,
+      "source": "yahoo",
+      "restricted": true,
+      "license": "Yahoo Finance via yfinance: personal use terms, not redistributed. Not in git; run `make data`."
+    }
+  },
+  "series": {
+    "BAMLC0A3CA": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLC0A3CA&cosd=2010-01-01",
+      "description": "ICE BofA US Corporate A option-adjusted spread",
+      "units": "percent",
+      "first_date": "2023-12-05",
+      "last_date": "2026-12-03",
+      "n_rows": 794,
+      "n_missing": 8
+    },
+    "BAMLC0A4CBBB": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLC0A4CBBB&cosd=2010-01-01",
+      "description": "ICE BofA US Corporate BBB option-adjusted spread",
+      "units": "percent",
+      "first_date": "2023-12-05",
+      "last_date": "2026-12-03",
+      "n_rows": 794,
+      "n_missing": 8
+    },
+    "BAMLH0A0HYM2": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2&cosd=2010-01-01",
+      "description": "ICE BofA US High Yield option-adjusted spread",
+      "units": "percent",
+      "first_date": "2023-12-05",
+      "last_date": "2026-12-03",
+      "n_rows": 794,
+      "n_missing": 8
+    },
+    "DEXUSEU": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEXUSEU&cosd=2010-01-01",
+      "description": "USD per EUR, H.10 noon buying rate",
+      "units": "usd_per_eur",
+      "first_date": "2010-01-04",
+      "last_date": "2026-11-23",
+      "n_rows": 4406,
+      "n_missing": 181
+    },
+    "DGS1": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS1&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 1 year",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "DGS10": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 10 year",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "DGS1MO": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS1MO&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 1 month",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "DGS2": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS2&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 2 year",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "DGS20": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS20&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 20 year",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "DGS3": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 3 year",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "DGS30": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS30&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 30 year",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "DGS3MO": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3MO&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 3 month",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "DGS5": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS5&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 5 year",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "DGS6MO": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS6MO&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 6 month",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "DGS7": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS7&cosd=2010-01-01",
+      "description": "Treasury CMT yield, 7 year",
+      "units": "percent",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-03",
+      "n_rows": 4414,
+      "n_missing": 182
+    },
+    "SOFR": {
+      "source": "fred",
+      "source_ref": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=SOFR&cosd=2010-01-01",
+      "description": "Secured Overnight Financing Rate",
+      "units": "percent",
+      "first_date": "2018-04-03",
+      "last_date": "2026-12-03",
+      "n_rows": 2263,
+      "n_missing": 98
+    },
+    "SPY": {
+      "source": "yahoo",
+      "source_ref": "yfinance SPY close",
+      "description": "SPDR S&P 500 ETF close",
+      "units": "usd",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-04",
+      "n_rows": 4257,
+      "n_missing": 0
+    },
+    "SPY_ADJ": {
+      "source": "yahoo",
+      "source_ref": "yfinance SPY adj_close",
+      "description": "SPDR S&P 500 ETF close adjusted for dividends",
+      "units": "usd",
+      "first_date": "2010-01-04",
+      "last_date": "2026-12-04",
+      "n_rows": 4257,
+      "n_missing": 0
+    }
+  }
+}

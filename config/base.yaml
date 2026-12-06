@@ -1,0 +1,90 @@
+# ccr-lab base configuration.
+#
+# Conventions used everywhere in the code:
+#   time in years, ACT/365F from the valuation date
+#   rates continuously compounded inside the models (market quotes are converted on load)
+#   money in USD
+#   market data quotes keep their source units (percent for yields and spreads)
+#
+# Relative paths are resolved against the repository root (the parent of config/).
+
+run_name: base
+seed: 20261123
+
+# "auto" picks the latest date on which every series in data.required_for_valuation
+# has a clean value. Set an explicit YYYY-MM-DD to value the book on another date.
+valuation_date: auto
+
+paths:
+  snapshot: data/snapshot/2026-12-06
+  duckdb: data/ccr.duckdb
+  reports: reports
+  sql: sql
+
+data:
+  history_start: "2010-01-01"
+  fred:
+    url: "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start}"
+    user_agent: "ccr-lab-data-fetch (python urllib)"
+    timeout_s: 60
+    retries: 3
+
+  required_for_valuation: [DGS1MO, DGS3MO, DGS6MO, DGS1, DGS2, DGS3, DGS5, DGS7, DGS10,
+                           DGS20, DGS30, DEXUSEU, BAMLC0A3CA, BAMLC0A4CBBB, SPY]
+
+  # Series registry.
+  #   calendar: expected publication calendar (see src/ccr/data/calendars.py)
+  #   change:   how daily changes are measured for the outlier check (diff or logret)
+  #   range:    hard bounds, a breach is an error and the value is dropped from clean data
+  #   stale_days: flag when the value is unchanged for this many consecutive observations
+  #   max_lag_bdays: flag when the last observation is older than this many business days
+  #                  at snapshot time (H.10 FX is published weekly, so it gets a longer limit)
+  series:
+    DGS1MO:  {source: fred, description: "Treasury CMT yield, 1 month",  units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DGS3MO:  {source: fred, description: "Treasury CMT yield, 3 month",  units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DGS6MO:  {source: fred, description: "Treasury CMT yield, 6 month",  units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DGS1:    {source: fred, description: "Treasury CMT yield, 1 year",   units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DGS2:    {source: fred, description: "Treasury CMT yield, 2 year",   units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DGS3:    {source: fred, description: "Treasury CMT yield, 3 year",   units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DGS5:    {source: fred, description: "Treasury CMT yield, 5 year",   units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DGS7:    {source: fred, description: "Treasury CMT yield, 7 year",   units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DGS10:   {source: fred, description: "Treasury CMT yield, 10 year",  units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DGS20:   {source: fred, description: "Treasury CMT yield, 20 year",  units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DGS30:   {source: fred, description: "Treasury CMT yield, 30 year",  units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    SOFR:    {source: fred, description: "Secured Overnight Financing Rate", units: percent, calendar: us_bond, change: diff, range: [-1.0, 20.0]}
+    DEXUSEU: {source: fred, description: "USD per EUR, H.10 noon buying rate", units: usd_per_eur, calendar: fed, change: logret, range: [0.7, 1.8], max_lag_bdays: 10}
+    BAMLC0A3CA:   {source: fred, description: "ICE BofA US Corporate A option-adjusted spread",   units: percent, calendar: us_bond, change: diff, range: [0.0, 10.0]}
+    BAMLC0A4CBBB: {source: fred, description: "ICE BofA US Corporate BBB option-adjusted spread", units: percent, calendar: us_bond, change: diff, range: [0.0, 15.0]}
+    BAMLH0A0HYM2: {source: fred, description: "ICE BofA US High Yield option-adjusted spread",    units: percent, calendar: us_bond, change: diff, range: [0.0, 30.0]}
+    SPY:     {source: yahoo, ticker: SPY, field: close,     description: "SPDR S&P 500 ETF close", units: usd, calendar: nyse, change: logret, range: [50.0, 5000.0]}
+    SPY_ADJ: {source: yahoo, ticker: SPY, field: adj_close, description: "SPDR S&P 500 ETF close adjusted for dividends", units: usd, calendar: nyse, change: logret, range: [20.0, 5000.0]}
+
+calendars:
+  # One-off market closures not covered by the holiday rules.
+  special_closures:
+    all:                   # bond market and NYSE both closed
+      - "2012-10-30"       # Hurricane Sandy
+      - "2018-12-05"       # National Day of Mourning (President G.H.W. Bush)
+    nyse:                  # NYSE closed, bond market open
+      - "2012-10-29"       # Hurricane Sandy (bond market had an early close)
+      - "2025-01-09"       # National Day of Mourning (President Carter)
+
+data_quality:
+  stale_days: 5               # default, a series can override
+  max_lag_bdays: 3            # default, a series can override
+  outlier_window: 252         # trailing window for median and MAD of daily changes
+  outlier_min_periods: 60
+  outlier_threshold: 10.0     # |x - median| / MAD; 10 MADs is about 6.7 sigma for normal data
+  mad_floor:                  # lower bound on MAD so flat periods do not give infinite scores
+    diff: 0.005               # 0.5 bp for series quoted in percent
+    logret: 0.0005            # 5 bp log return
+  inversion_pairs:            # informational curve-shape flags: long minus short below zero
+    - [DGS3MO, DGS10]
+    - [DGS2, DGS10]
+
+curve:
+  interpolation: log_linear   # log_linear (piecewise flat forwards) or cubic_zero
+  key_rate_tenors: [2, 5, 10, 30]
+  par_swap_tenors: [1, 2, 3, 5, 7, 10, 20, 30]
+  swap_fixed_daycount: "30/360"
+  swap_fixed_freq_months: 6

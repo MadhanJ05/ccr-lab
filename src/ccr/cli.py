@@ -1,0 +1,51 @@
+"""Command line interface: ``python -m ccr <command> --config config/base.yaml``.
+
+Commands
+    fetch   download fresh market data into a new snapshot folder (needs internet)
+    load    snapshot -> DuckDB tables and data-quality report
+    run     everything that runs offline from the snapshot (load, curve, ...)
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import time
+
+from ccr.config import load_config
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="ccr", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, help_text in [
+        ("fetch", "download market data into a new snapshot (needs internet)"),
+        ("load", "load the snapshot into DuckDB and run data-quality checks"),
+        ("run", "run every offline stage from the snapshot"),
+    ]:
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--config", default="config/base.yaml", help="path to the YAML config")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    cfg = load_config(args.config)
+
+    from ccr import pipeline  # imported here so `--help` stays fast
+
+    t0 = time.perf_counter()
+    if args.command == "fetch":
+        out = pipeline.stage_fetch(cfg)
+        print(f"Snapshot written to {out}. Point paths.snapshot in the config at it to use it.")
+    elif args.command == "load":
+        res = pipeline.stage_load(cfg)
+        print(
+            f"Loaded snapshot {res.snapshot_date:%Y-%m-%d}: {res.n_raw} raw rows, "
+            f"{res.n_clean} clean rows, {len(res.exceptions)} DQ exceptions"
+        )
+        print(res.summary.to_string(index=False))
+    elif args.command == "run":
+        pipeline.stage_all(cfg)
+    print(f"[{args.command}] done in {time.perf_counter() - t0:.1f}s")
+    return 0
