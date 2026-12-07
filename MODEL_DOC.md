@@ -619,7 +619,7 @@ change is logged in section 8.
 | 1.4 | 2026-12-06 | SA-CCR EAD (CRE52) for the derivatives netting sets, compared with 1.4 x EEPE by netting set, trade and asset class | `4e131f4` |
 | 1.5 | 2026-12-06 | Stress test with the Fed 2026 severely adverse scenario: data loader with hash checks, mapping to risk factors, every quarter as an instantaneous shock, factor split | `c06a8e3` |
 | 1.6 | 2026-12-06 | PFE backtest with point-in-time recalibration (monthly and overlapping weekly windows), historical VaR and ES backtest, monitoring report with thresholds; calibration refactored into a shared `estimate` (committed parameters unchanged) | `1936593` |
-| 1.7 | 2026-12-06 | ML surrogate prototype: polynomial and LightGBM surrogates and the Longstaff-Schwartz cash-flow regression in the exposure engine, against full repricing; LightGBM added as a dependency | this release |
+| 1.7 | 2026-12-06 | ML surrogate prototype: polynomial and LightGBM surrogates and the Longstaff-Schwartz cash-flow regression in the exposure engine, against full repricing; LightGBM added as a dependency | `d29c8a3` |
 
 Phase 2 is complete. Possible Phase 3 work: wrong-way risk, bilateral CVA (DVA), a
 dashboard.
