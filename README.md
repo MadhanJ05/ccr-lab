@@ -8,8 +8,9 @@ variation margin CSA, and unilateral CVA from market credit spreads. Market data
 (FRED, Yahoo Finance) and frozen in a snapshot, trades are synthetic, and `make all`
 regenerates every number and figure below.
 
-**Status:** Phase 1 (core engine) complete. Phase 2 (attribution, assumption study,
-securities financing, SA-CCR, stress testing, backtesting, ML surrogate) next.
+**Status:** Phase 1 (core engine) complete. Phase 2 in progress: exposure attribution
+done; assumption study, securities financing, SA-CCR, stress testing, backtesting and ML
+surrogate next.
 
 ![Exposure profiles](reports/figures/exposure_profiles.png)
 
@@ -46,6 +47,12 @@ What stands out:
 - Netting set B's CVA is as large as A's uncollateralized CVA, despite the lower spread
   and a third of the notional: nothing offsets its 7Y receiver swap.
 - Both books end up net receivers of fixed, so CVA rises when rates fall.
+- Euler attribution: netting set A's 10Y receiver carries 109% of its CVA and the 5Y payer
+  -28%, because the payer hedges the receiver for half its life. Unwinding the receiver
+  would still cut CVA by only 21%: an Euler share is a derivative, not a removal effect.
+  A 5Y payer added to B cuts B's CVA by 25%.
+
+![Exposure attribution](reports/figures/attribution.png)
 
 ## Methodology
 
@@ -57,6 +64,7 @@ What stands out:
 | Products | Swaps with per-path fixings, FX forwards, SPY options (Black-Scholes with the model's forward variance), each with a pathwise and an analytic price | [products](docs/notes/products.md) |
 | Exposure | Netting, classical MPoR collateral model (10 business days, H + MTA), weekly grid with every payment date, Basel EE/PFE/EPE/EEPE | [exposure](docs/notes/exposure.md) |
 | CVA | LGD x sum of discounted EE x default probability, flat hazard from ICE BofA OAS (credit triangle), CS01, curve shifts | [cva](docs/notes/cva.md) |
+| Attribution | Euler allocation of EE, EPE, EEPE and CVA to trades (collateral split pro rata under the CSA), incremental and first-dollar CVA of proposed trades | [attribution](docs/notes/attribution.md) |
 
 Model documentation in the structure of SR 11-7 (purpose, methodology, data,
 assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
@@ -64,13 +72,14 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 ## Validation
 
 <!-- validation:start -->
-- 173 tests: 173 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
+- 188 tests: 188 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
 - Curve: the 11 Treasury inputs reprice to within 7.4e-12 bp.
 - Hull-White martingale test: E[D(0,t) P(t,T)] = P(0,T) within 1.21 standard errors over 2,291 (t, T) pairs.
 - Discounted FX and SPY are martingales: max |z| 2.58 and 2.14 over 679 dates; 2.15 and 1.92 pooled over 20 more seeds (200,000 paths).
 - Products: Monte Carlo time-0 value within 1.73 standard errors of the analytic value for every trade; par swap rates equal the CMT yields; put-call parity on every path; zero-volatility paths reproduce the time-0 value exactly.
 - Exposure: netting never increases EE; perfect collateral (H = MTA = MPoR = 0) gives zero exposure; EPE standard error falls as 1/sqrt(N).
 - CVA: zero without exposure, matches the constant-EE closed form, CS01 matches the analytic derivative.
+- Attribution: trade contributions add up to EE, EPE, EEPE and CVA on every path; without an H + MTA band each contribution equals the derivative in the trade's size; the incremental CVA of a small trade equals its first-dollar CVA.
 <!-- validation:end -->
 
 Every module's tests prove a property (repricing, martingales, closed forms, limiting
@@ -132,7 +141,7 @@ under their own terms.
 config/        run configuration, portfolio, CSA terms, market parameters file
 data/snapshot/ frozen market data with a hashed manifest
 sql/           report queries run against DuckDB
-src/ccr/       data/ curves/ models/ products/ exposure/ collateral/ cva/
+src/ccr/       data/ curves/ models/ products/ exposure/ collateral/ cva/ attribution/
                pipeline.py (stages), report.py (RESULTS.md), plots.py, cli.py
 tests/         pytest suite
 reports/       generated figures and tables

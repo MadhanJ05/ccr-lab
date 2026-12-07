@@ -1,0 +1,5 @@
+trade_id,netting_set,basis,purpose,type,maturity,side,notional_usd,strike,strike_units,pv_t0,cva_before,cva_after,incremental_cva,incremental_cva_se,standalone_cva,marginal_cva,incremental_cva_pct
+B-P1,B,uncollateralized,"hedge, offsets part of the rate risk of B1 (7Y receiver)",irs,5.002739726,payer,40000000,0.0474,fixed rate (decimal),0,68896.73093,51906.7401,-16989.99083,126.9556205,12495.87575,-17427.21109,-0.2466008271
+B-P2,B,uncollateralized,adds to the rate risk of B1,irs,5.002739726,receiver,40000000,0.0474,fixed rate (decimal),-0,68896.73093,86567.59937,17670.86844,123.5885111,18607.4931,17427.21109,0.2564834093
+A-P1,A,uncollateralized,unwinds A2 (equal and opposite 10Y swap),irs,10.00821918,payer,50000000,0.0492,fixed rate (decimal),0,66930.61524,52806.04585,-14124.5694,532.1772921,117203.1354,-73014.40873,-0.211033013
+A-P1,A,collateralized,unwinds A2 (equal and opposite 10Y swap),irs,10.00821918,payer,50000000,0.0492,fixed rate (decimal),0,15198.83313,15268.63739,69.80426242,23.30869123,18988.87114,-4961.046422,0.00459273826

@@ -64,6 +64,10 @@ def collect(cfg: dict[str, Any]) -> dict[str, Any]:
         "convergence": read("exposure_convergence"),
         "cva": read("cva"),
         "timings": read("run_timings") if (t / "run_timings.csv").exists() else None,
+        "attribution": read("attribution_trades")
+        if (t / "attribution_trades.csv").exists()
+        else None,
+        "incremental": read("incremental_cva") if (t / "incremental_cva.csv").exists() else None,
         "tests": test_summary(resolve_path(cfg, "reports") / "junit.xml"),
     }
 
@@ -136,6 +140,75 @@ def spread_lines(d: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
+def trade_label(r: pd.Series) -> str:
+    """Short description of a trade from its terms, e.g. '5Y payer swap $100mm'."""
+    m = float(r["maturity"])
+    tenor = f"{round(12 * m)}M" if m < 1 - 1e-6 else f"{round(m)}Y"
+    size = f"${float(r['notional_usd']) / 1e6:,.0f}mm"
+    kind = str(r["type"])
+    if kind == "irs":
+        return f"{tenor} {r['side']} swap {size}"
+    if kind == "fx_forward":
+        return f"{tenor} FX forward, {str(r['side']).replace('_eur', ' EUR')} {size}"
+    return f"{tenor} SPY {kind.replace('equity_', '')} {size}"
+
+
+def attribution_section(d: dict[str, Any]) -> str | None:
+    """Phase 2, module 8: Euler attribution table and incremental CVA of proposed trades."""
+    att, inc = d.get("attribution"), d.get("incremental")
+    if att is None or inc is None:
+        return None
+    labels = {r["trade_id"]: trade_label(r) for _, r in d["products"].iterrows()}
+    head = []
+    rows = [
+        "| Netting set | Trade | EPE share | EEPE share | CVA contribution (USD) | CVA share |"
+        " Marginal CVA (USD) | Standalone CVA (USD) |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for (name, basis), g in att.groupby(["netting_set", "basis"], sort=False):
+        top_cva = g.loc[g["cva_contribution"].idxmax()]
+        top_epe = g.loc[g["epe_contribution"].idxmax()]
+        head.append(
+            f"- {name} {basis} (CVA {_usd(top_cva['netting_set_cva'])}): largest CVA share "
+            f"{top_cva['trade_id']} ({labels[top_cva['trade_id']]}) "
+            f"{_pct(top_cva['cva_share'])}; largest EPE share {top_epe['trade_id']} "
+            f"({labels[top_epe['trade_id']]}) {_pct(top_epe['epe_share'])}"
+        )
+        for _, r in g.iterrows():
+            rows.append(
+                f"| {name} {basis} | {r['trade_id']} {labels[r['trade_id']]} | "
+                f"{_pct(r['epe_share'])} | {_pct(r['eepe_share'])} | "
+                f"{r['cva_contribution']:+,.0f} | {_pct(r['cva_share'])} | "
+                f"{r['cva_marginal']:+,.0f} | {_usd(r['standalone_cva'])} |"
+            )
+    inc_rows = [
+        "| Proposed trade | Netting set | Purpose | CVA before | CVA after | Incremental CVA (SE) "
+        "| Change | First-dollar CVA |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for _, r in inc.iterrows():
+        inc_rows.append(
+            f"| {r['trade_id']} {trade_label(r)} | {r['netting_set']} {r['basis']} | "
+            f"{r['purpose']} | {_usd(r['cva_before'])} | {_usd(r['cva_after'])} | "
+            f"{r['incremental_cva']:+,.0f} ({_usd(r['incremental_cva_se'])}) | "
+            f"{100 * r['incremental_cva_pct']:+.1f}% | {r['marginal_cva']:+,.0f} |"
+        )
+    return (
+        "### Exposure attribution (Euler allocation)\n\n"
+        + "\n".join(head)
+        + "\n\nShares are of the netting set total and add up to 100%; a negative share "
+        "lowers the total. EPE and EEPE cover the first year, CVA the whole life. Marginal "
+        "CVA is the derivative in the trade's size: equal to the contribution without a CSA, "
+        "different under the CSA because the $250k MTA band does not scale with the trades "
+        "(see docs/notes/attribution.md).\n\n"
+        + "\n".join(rows)
+        + "\n\n### Incremental CVA of proposed trades\n\n"
+        "Each proposed trade is priced on the base paths and added to its netting set. "
+        "First-dollar CVA is the derivative at zero size (the trade's Euler contribution if "
+        "it were added in a small amount).\n\n" + "\n".join(inc_rows)
+    )
+
+
 def validation_lines(d: dict[str, Any]) -> list[str]:
     mart, ln, po, pr = d["mart"], d["lognormal"], d["pooled"], d["products"]
     n = d["tests"]
@@ -164,6 +237,16 @@ def validation_lines(d: dict[str, Any]) -> list[str]:
         "gives zero exposure; EPE standard error falls as 1/sqrt(N).",
         "- CVA: zero without exposure, matches the constant-EE closed form, CS01 matches the "
         "analytic derivative.",
+        *(
+            [
+                "- Attribution: trade contributions add up to EE, EPE, EEPE and CVA on every "
+                "path; without an H + MTA band each contribution equals the derivative in the "
+                "trade's size; the incremental CVA of a small trade equals its first-dollar "
+                "CVA."
+            ]
+            if d.get("attribution") is not None
+            else []
+        ),
     ]
 
 
@@ -176,7 +259,7 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
     runtime = (
         f"{float(timings.loc[timings['stage'] == 'total', 'seconds'].iloc[0]):.0f} s for the "
         "full `run` (load, curve, models with the 20-seed pooled check, products, exposure "
-        "with the convergence runs, CVA with two curve-shift runs)"
+        "with the convergence runs, CVA with two curve-shift runs, attribution)"
         if timings is not None
         else "not recorded"
     )
@@ -238,6 +321,7 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
             f"{pr['z_t0'].abs().max():.2f}"
         ),
     }
+    phase2 = "\n\n".join(x for x in [attribution_section(d)] if x) or "Not started."
     body = f"""# Results
 
 Generated by `make all` from the committed snapshot. Do not edit by hand:
@@ -285,7 +369,7 @@ Credit spreads (CDS proxies, valuation date):
 
 ## Phase 2
 
-Not started.
+{phase2}
 """
     path = Path(cfg["_root"]) / "RESULTS.md"
     path.write_text(body)

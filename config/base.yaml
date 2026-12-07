@@ -137,3 +137,19 @@ cva:
   lgd: 0.6                    # loss given default; hazard rate = spread / LGD
   cs01_bp: 1                  # spread bump for CS01
   curve_shift_bp: 25          # parallel zero-curve shift for the CVA rate sensitivity
+
+attribution:
+  # What-if trades for incremental CVA. Each is priced on the base paths and added to its
+  # netting set, so before and after share the same random numbers. Trade specs use the
+  # format of config/portfolio.yaml; dates must fall on the portfolio's grid (any standard
+  # tenor starting on the valuation date does).
+  proposed_trades:
+    - netting_set: B
+      purpose: hedge, offsets part of the rate risk of B1 (7Y receiver)
+      trade: {id: B-P1, type: irs, side: payer, notional: 40000000, tenor: 5Y, fixed_rate: par}
+    - netting_set: B
+      purpose: adds to the rate risk of B1
+      trade: {id: B-P2, type: irs, side: receiver, notional: 40000000, tenor: 5Y, fixed_rate: par}
+    - netting_set: A
+      purpose: unwinds A2 (equal and opposite 10Y swap)
+      trade: {id: A-P1, type: irs, side: payer, notional: 50000000, tenor: 10Y, fixed_rate: par}

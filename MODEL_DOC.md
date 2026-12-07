@@ -1,6 +1,7 @@
 # Model documentation: ccr-lab counterparty credit risk engine
 
-Version 1.0 (Phase 1), 2026-12-06. Valuation date of the base run: 2026-11-23.
+Version 1.1 (Phase 1 and exposure attribution), 2026-12-06. Valuation date of the base
+run: 2026-11-23.
 
 This document follows the structure that US supervisory guidance on model risk management
 (SR 11-7) expects of bank model documentation. It describes what the model is for, how it
@@ -44,6 +45,7 @@ of netting and collateral can be read off directly.
 | Capital benchmark | EEPE, and 1.4 x EEPE as an internal-model-style EAD | Compared with SA-CCR in Phase 2 |
 | CVA estimate | CVA, CS01, rate sensitivity | Indicative only, see below |
 | Netting and collateral analysis | Netting benefit, collateral reduction | Same paths for every basis |
+| Risk drivers and new-trade CVA | Euler contributions to EPE, EEPE and CVA; incremental CVA | Under a CSA with an MTA the split is a convention |
 
 **Not intended for.**
 
@@ -190,6 +192,21 @@ S(t) = exp(-lambda t),   lambda = s / LGD,   LGD = 60%
 - Rate sensitivity: the whole simulation is rerun on the curve shifted by -25 bp and
   +25 bp with the same random numbers. Trades keep their base-curve strikes.
 
+### 3.6 Exposure attribution ([notes](docs/notes/attribution.md))
+
+- Uncollateralized, Euler allocation: E(t) = sum_i V_i(t) 1{V(t) > 0} on every path, so
+  trade i contributes E[V_i(t) 1{V(t) > 0}] to EE. Contributions add up exactly and equal
+  the derivative of EE in the trade's size (EE is homogeneous of degree one).
+- Collateralized: collateral is split pro rata to each trade's value on the collateral
+  date, C_i = C V_i(t - MPoR) / V(t - MPoR), and the same rule is applied to V - C. This
+  is exact Euler when H = MTA = 0. With a band it adds up but is not the derivative; the
+  derivative is reported alongside it.
+- EPE, discounted EE and CVA take the contributions directly. EEPE takes each trade's EE
+  contribution on the date where the running maximum of EE was set.
+- Incremental CVA of a proposed trade: CVA with the trade minus CVA without it, on the
+  same paths, with a standard error from the pathwise difference. First-dollar CVA is the
+  derivative at zero size.
+
 ## 4. Data and data quality
 
 ### 4.1 Sources ([notes](docs/notes/data.md))
@@ -264,6 +281,7 @@ the model was dropped or changed.
 | 15 | Linear interpolation of par yields | Forward spike at 19.5Y and drop at 20Y from the 20Y/30Y inversion; no trade reaches it (longest is 10Y) | None on this portfolio | Phase 2 study adds PCHIP |
 | 16 | New, at-market synthetic trades; no fixings history, no business-day adjustment, no payment lag | Results are for a clean book, not a seasoned one | Not applicable | Note |
 | 17 | PFE as an empirical quantile of 10,000 paths | Peak PFE 97.5% rests on about 250 tail paths and is noisier than EE | Noise | Monitor standard error |
+| 18 | Collateralized attribution splits collateral pro rata to trade values on the collateral date | With the $250k MTA the split is not the derivative; A1's CVA contribution is -1,905 by the split and +1,659 by the derivative | Convention | Both reported; ranking checked under both |
 
 ## 6. Validation
 
@@ -296,9 +314,10 @@ been performed.
 
 ### 6.2 Implementation testing
 
-173 tests, all passing (`make test`). They check properties, not only that the code runs.
+188 tests, all passing (`make test`). They check properties, not only that the code runs.
 CI runs lint and the full suite on Python 3.11 and 3.12 on every push, then reruns the
-pipeline from the snapshot and compares the published exposure, CVA and product tables
+pipeline from the snapshot and compares the published exposure, CVA, product and
+attribution tables
 (relative tolerance 1e-6).
 
 | Area | Key checks | Base-run result |
@@ -310,6 +329,7 @@ pipeline from the snapshot and compares the published exposure, CVA and product 
 | Products (36) | Par swap PV 0; MC vs analytic time-0 price within 3 SE; put-call parity on every path; forward at the forward rate has PV 0; zero-vol paths reproduce time-0 value; discounted value plus paid cash flows is a martingale | Max abs z 1.73; par swap rates equal the CMT yields |
 | Exposure (13) | Netting never increases EE; perfect collateral gives zero exposure; par swap profile 0 at start, hump, 0 at maturity; SE falls as 1/sqrt(N); MPoR collateral on a deterministic path; Effective EE and EEPE on known profiles | All pass; EPE SE x sqrt(N) stable at about 694k (A) from 1,250 to 40,000 paths |
 | CVA (9) | Zero without exposure; constant-EE closed forms; monotone in spread and LGD; CS01 matches the analytic derivative; pathwise mean equals the profile formula | All pass |
+| Attribution (15) | Contributions add up on every path and for every metric; without a band each equals a finite-difference derivative; incremental CVA of a small trade equals its first-dollar CVA; first-dollar <= incremental <= standalone | All pass; three planted errors caught |
 
 **Single-seed martingale results.** On the base seed, discounted FX shows a max abs z of
 2.58 over 679 dates. Across 20 further seeds the single-seed max ranged from 1.31 to 3.98.
@@ -348,6 +368,8 @@ interpolation, curve spread, curve date, MPoR, LGD).
 | F3 | Hull-White overstates short-tenor vol (93 bp vs 33 bp at 3M) | Limitation 3; Phase 2 study |
 | F4 | Forward spike at 19.5Y from the Treasury 20Y/30Y inversion and linear par interpolation | No effect on this book; Phase 2 adds PCHIP |
 | F5 | No outcomes analysis yet | Phase 2 backtests |
+| F6 | Under the CSA, per-trade attribution for the offsetting swaps A1 and A2 depends on the collateral split (A1 changes sign). The ranking does not. | Limitation 18; documented |
+| F7 | Euler shares are not removal effects: A2 has 109% of A's uncollateralized CVA, but unwinding it cuts CVA by 21% | Expected (CVA is convex in trade size); documented |
 
 ## 7. Ongoing monitoring plan
 
@@ -383,8 +405,9 @@ change is logged in section 8.
 | 0.3 | 2026-12-06 | Hull-White 1F with exact integral, FX and equity GBM, historical calibration, market parameters file | `cb0ca98` |
 | 0.4 | 2026-12-06 | Swaps, FX forwards, SPY options; two-netting-set portfolio | `420d040` |
 | 0.5 | 2026-12-06 | Exposure engine, classical MPoR collateral, Basel metrics; weekly grid to maturity in place of the suggested weekly/monthly grid (section 6.1) | `248a738` |
-| 1.0 | 2026-12-06 | Unilateral CVA, CS01, curve shifts; RESULTS.md, README and this document; CI reproduce step | this release |
+| 1.0 | 2026-12-06 | Unilateral CVA, CS01, curve shifts; RESULTS.md, README and this document; CI reproduce step | `7ede2c8` |
+| 1.1 | 2026-12-06 | Euler attribution of EPE, EEPE and CVA to trades; incremental CVA of proposed trades | this release |
 
-Planned for Phase 2: exposure attribution, assumption study, securities financing
+Planned for Phase 2: assumption study, securities financing
 netting set, SA-CCR benchmark, supervisory stress scenario, PFE and VaR backtests,
 monitoring report, ML surrogate pricer.

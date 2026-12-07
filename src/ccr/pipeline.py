@@ -1,5 +1,5 @@
 """Run stages: fetch, load (with data quality), curve, calibrate, models, products, exposure,
-cva.
+cva, attribution.
 
 Each stage reads the config, writes its outputs under ``reports/`` and returns its main
 result so tests and notebooks can use it directly.
@@ -17,16 +17,18 @@ import numpy as np
 import pandas as pd
 
 from ccr import plots
+from ccr.attribution.euler import EulerAllocator, attribute, incremental_cva
 from ccr.collateral.csa import CSA, NO_CSA, load_csas, lookback_times
 from ccr.config import resolve_path
 from ccr.curves.bootstrap import BootstrapResult, bootstrap_treasury
 from ccr.curves.risk import cashflow_dv01, cashflow_pv, dv01, key_rate_dv01, par_swap_rate
-from ccr.cva.cva import CreditCurve, cs01, cva_with_se
+from ccr.cva.cva import CreditCurve, cs01, cva_paths, cva_with_se
 from ccr.data import store
 from ccr.data.fetch import fetch_all
 from ccr.data.market import MarketData
 from ccr.data.snapshot import missing_restricted_files, read_manifest, write_snapshot
 from ccr.dates import add_months, year_fraction
+from ccr.exposure import metrics
 from ccr.exposure.engine import (
     ExposureProfile,
     build_profile,
@@ -44,7 +46,13 @@ from ccr.models.hull_white import HullWhite
 from ccr.models.params import MarketParams, model_inputs
 from ccr.models.scenario import Scenarios, simulate, time_grid
 from ccr.products.base import Market, mc_price_t0, value_process_check
-from ccr.products.portfolio import Portfolio, load_portfolio, longest_tenor_years, trade_values
+from ccr.products.portfolio import (
+    Portfolio,
+    build_trade,
+    load_portfolio,
+    longest_tenor_years,
+    trade_values,
+)
 
 log = logging.getLogger(__name__)
 
@@ -534,9 +542,9 @@ def stage_exposure(
         store.write_table(con, "exposure_profile", profile_df)
         store.write_table(con, "exposure_summary", summary)
         store.write_table(con, "trade_exposure", trades)
-        for q in ["exposure_profile_by_netting_set", "top_contributors"]:
-            out = store.run_sql(con, resolve_path(cfg, "sql"), q)
-            out.to_csv(tables / f"sql_{q}.csv", index=False, float_format="%.6g")
+        q = "exposure_profile_by_netting_set"
+        out = store.run_sql(con, resolve_path(cfg, "sql"), q)
+        out.to_csv(tables / f"sql_{q}.csv", index=False, float_format="%.6g")
     finally:
         con.close()
 
@@ -564,6 +572,15 @@ def stage_exposure(
             r["t_peak_pfe_97_5"],
         )
     return profiles, summary
+
+
+def credit_curves(cfg: dict[str, Any], pf: Portfolio, vd: pd.Timestamp) -> dict[str, CreditCurve]:
+    """Flat hazard credit curve per netting set from its spread proxy and the config LGD."""
+    mp = load_market_params(cfg, vd)
+    lgd = float(cfg["cva"]["lgd"])
+    return {
+        name: CreditCurve(mp.value(ns.credit_spread), lgd) for name, ns in pf.netting_sets.items()
+    }
 
 
 def netting_set_cvas(
@@ -611,9 +628,7 @@ def stage_cva(
     mp = load_market_params(cfg, curve_res.valuation_date)
     ccfg = cfg["cva"]
     lgd = float(ccfg["lgd"])
-    credit = {
-        name: CreditCurve(mp.value(ns.credit_spread), lgd) for name, ns in pf.netting_sets.items()
-    }
+    credit = credit_curves(cfg, pf, curve_res.valuation_date)
     cs01_bp = float(ccfg["cs01_bp"])
     base = netting_set_cvas(pf, values, sc, ex, csas, credit, cs01_bp)
 
@@ -674,6 +689,165 @@ def stage_cva(
     return table
 
 
+def netting_set_bases(csas: dict[str, CSA], csa_name: str) -> list[tuple[str, CSA | None]]:
+    """Collateral bases reported for a netting set: always uncollateralized, plus its CSA."""
+    bases: list[tuple[str, CSA | None]] = [("uncollateralized", None)]
+    if (csa := netting_set_csa(csas, csa_name)) is not None:
+        bases.append(("collateralized", csa))
+    return bases
+
+
+def trade_attribution(
+    pf: Portfolio,
+    values: dict[str, np.ndarray],
+    sc: Scenarios,
+    exposure_times: np.ndarray,
+    csas: dict[str, CSA],
+    credit: dict[str, CreditCurve],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Euler contributions per trade (with standalone metrics for contrast) and profiles."""
+    disc = sc.discount()[:, [sc.index(t) for t in exposure_times]]
+    tables, profiles = [], []
+    for name, ns in pf.netting_sets.items():
+        tv = {t.trade_id: values[t.trade_id] for t in ns.trades}
+        v = netting_set_value(list(tv.values()))
+        horizon = metrics.basel_horizon(ns.maturity)
+        for basis, csa in netting_set_bases(csas, ns.csa):
+            alloc = EulerAllocator(v, sc.times, exposure_times, csa)
+            att = attribute(
+                name,
+                basis,
+                alloc,
+                tv,
+                exposure_times,
+                disc,
+                credit[name],
+                ns.maturity,
+                sc.antithetic,
+            )
+            tb = att.table()
+            tb.insert(3, "type", [t.kind for t in ns.trades])
+            standalone_epe, standalone_cva = [], []
+            for tid in tv:
+                e = EulerAllocator(tv[tid], sc.times, exposure_times, csa).exposure
+                standalone_epe.append(metrics.epe(exposure_times, e.mean(axis=0), horizon))
+                standalone_cva.append(
+                    float(cva_paths(exposure_times, e, disc, credit[name]).mean())
+                )
+            tb["standalone_epe"] = standalone_epe
+            tb["standalone_cva"] = standalone_cva
+            tb["netting_set_epe"] = att.total["epe"]
+            tb["netting_set_eepe"] = att.total["eepe"]
+            tb["netting_set_cva"] = att.total["cva"]
+            tables.append(tb)
+            profiles.append(att.profile_frame())
+    return pd.concat(tables, ignore_index=True), pd.concat(profiles, ignore_index=True)
+
+
+def proposed_trade_cva(
+    cfg: dict[str, Any],
+    pf: Portfolio,
+    values: dict[str, np.ndarray],
+    sc: Scenarios,
+    exposure_times: np.ndarray,
+    csas: dict[str, CSA],
+    credit: dict[str, CreditCurve],
+    vd: pd.Timestamp,
+) -> pd.DataFrame:
+    """Incremental CVA of each proposed trade in ``attribution.proposed_trades``."""
+    market = Market.from_scenarios(sc)
+    disc = sc.discount()[:, [sc.index(t) for t in exposure_times]]
+    on_grid = set(np.round(exposure_times, 8))
+    rows = []
+    for item in cfg.get("attribution", {}).get("proposed_trades", []):
+        name = item["netting_set"]
+        ns = pf.netting_sets[name]
+        trade = build_trade(item["trade"], vd, market)
+        missing = [t for t in trade.event_times() if round(float(t), 8) not in on_grid]
+        if missing:
+            raise ValueError(
+                f"proposed trade {trade.trade_id}: {len(missing)} reset or payment dates are "
+                "not on the exposure grid; use a tenor starting on the valuation date"
+            )
+        v_new = trade.values(sc)
+        v = netting_set_value([values[t.trade_id] for t in ns.trades])
+        for basis, csa in netting_set_bases(csas, ns.csa):
+            r = incremental_cva(
+                v, v_new, sc.times, exposure_times, disc, credit[name], csa, sc.antithetic
+            )
+            rows.append(
+                {
+                    "trade_id": trade.trade_id,
+                    "netting_set": name,
+                    "basis": basis,
+                    "purpose": item.get("purpose", ""),
+                    **trade.terms(),
+                    "pv_t0": trade.price_t0(market),
+                    **r,
+                    "incremental_cva_pct": r["incremental_cva"] / r["cva_before"],
+                }
+            )
+    out = pd.DataFrame(rows)
+    # terms() repeats trade_id; keep the netting set from the config entry
+    return out.loc[:, ~out.columns.duplicated()]
+
+
+def stage_attribution(
+    cfg: dict[str, Any],
+    curve_res: BootstrapResult | None = None,
+    sc: Scenarios | None = None,
+    products: tuple[Portfolio, pd.DataFrame, dict[str, np.ndarray]] | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Euler attribution of EPE, EEPE and CVA to trades; incremental CVA of proposed trades."""
+    curve_res = curve_res or stage_curve(cfg)
+    sc = sc or stage_models(cfg, curve_res)
+    pf, _, values = products or stage_products(cfg, curve_res, sc)
+    csas = load_csa_map(cfg)
+    _, ex = simulation_grid(cfg, pf, csas)
+    vd = curve_res.valuation_date
+    credit = credit_curves(cfg, pf, vd)
+    table, profiles = trade_attribution(pf, values, sc, ex, csas, credit)
+    inc = proposed_trade_cva(cfg, pf, values, sc, ex, csas, credit, vd)
+
+    tables = reports_dir(cfg, "tables")
+    table.to_csv(tables / "attribution_trades.csv", index=False, float_format="%.10g")
+    profiles.to_csv(tables / "attribution_profiles.csv", index=False, float_format="%.6g")
+    inc.to_csv(tables / "incremental_cva.csv", index=False, float_format="%.10g")
+    con = store.connect(resolve_path(cfg, "duckdb"))
+    try:
+        store.write_table(con, "trade_attribution", table)
+        store.write_table(con, "incremental_cva", inc)
+        top = store.run_sql(con, resolve_path(cfg, "sql"), "top_contributors")
+        top.to_csv(tables / "sql_top_contributors.csv", index=False, float_format="%.6g")
+    finally:
+        con.close()
+    plots.plot_attribution(
+        profiles, table, vd, sc.n_paths, reports_dir(cfg, "figures") / "attribution.png"
+    )
+    for (name, basis), g in table.groupby(["netting_set", "basis"], sort=False):
+        top_row = g.loc[g["cva_contribution"].idxmax()]
+        log.info(
+            "attribution %s %s: largest CVA contribution %s %.0f (%.0f%% of %.0f)",
+            name,
+            basis,
+            top_row["trade_id"],
+            top_row["cva_contribution"],
+            100 * top_row["cva_share"],
+            top_row["netting_set_cva"],
+        )
+    for _, r in inc.iterrows():
+        log.info(
+            "incremental CVA %s in %s %s: %+.0f (SE %.0f), first dollar %+.0f",
+            r["trade_id"],
+            r["netting_set"],
+            r["basis"],
+            r["incremental_cva"],
+            r["incremental_cva_se"],
+            r["marginal_cva"],
+        )
+    return table, inc
+
+
 def stage_all(cfg: dict[str, Any]) -> None:
     """Every offline stage, in order, then RESULTS.md and the README blocks."""
     from ccr import report
@@ -699,6 +873,8 @@ def stage_all(cfg: dict[str, Any]) -> None:
     lap("exposure")
     stage_cva(cfg, res, sc, prod)
     lap("cva")
+    stage_attribution(cfg, res, sc, prod)
+    lap("attribution")
     times.append(("total", time.perf_counter() - t_start))
     pd.DataFrame(times, columns=["stage", "seconds"]).to_csv(
         reports_dir(cfg, "tables") / "run_timings.csv", index=False, float_format="%.1f"

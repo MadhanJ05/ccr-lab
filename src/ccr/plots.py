@@ -310,3 +310,84 @@ def plot_exposure(profiles, valuation_date, n_paths: int, path: Path) -> Path:
         )
         fig.tight_layout()
         return save(fig, path)
+
+
+def plot_attribution(profiles, table, valuation_date, n_paths: int, path: Path) -> Path:
+    """Euler attribution: EE by trade for netting set A, CVA by trade for every basis.
+
+    Colour = trade, the same in both panels. Contributions can be negative (a trade that
+    lowers the netting set's exposure), so both panels keep a zero line.
+    """
+    trades = list(dict.fromkeys(table["trade_id"]))
+    colors = {t: SERIES[i % len(SERIES)] for i, t in enumerate(trades)}
+    with plt.rc_context(STYLE):
+        fig, (ax1, ax2) = plt.subplots(
+            1, 2, figsize=(12.5, 4.4), gridspec_kw={"width_ratios": [1.35, 1]}
+        )
+
+        # left: EE contributions over time, netting set A uncollateralized
+        sel = profiles[(profiles["netting_set"] == "A") & (profiles["basis"] == "uncollateralized")]
+        for tid, g in sel.groupby("trade_id", sort=False):
+            ax1.plot(g["t"], g["ee_contribution"] / 1e6, color=colors[tid], lw=1.4, label=tid)
+        total = sel.groupby("t", sort=True)["ee_contribution"].sum()
+        ax1.plot(total.index, total / 1e6, color=INK, lw=1.8, label="Netting set EE")
+        ax1.axhline(0, color=AXIS, lw=0.9, zorder=1)
+        ax1.set_title("Netting set A, uncollateralized: EE by trade")
+        ax1.set_xlabel("Horizon (years)")
+        ax1.set_ylabel("USD millions")
+        ax1.set_xlim(0, total.index.max() * 1.02)
+        ax1.legend(loc="lower right", ncol=2)
+
+        # right: CVA contributions, one group per (netting set, basis)
+        groups = list(dict.fromkeys(zip(table["netting_set"], table["basis"], strict=True)))
+        y, ticks, labels = 0.0, [], []
+        for name, basis in groups:
+            g = table[(table["netting_set"] == name) & (table["basis"] == basis)]
+            head = y
+            for _, r in g.iterrows():
+                y += 1
+                val = r["cva_contribution"] / 1e3
+                ax2.barh(y, val, height=0.72, color=colors[r["trade_id"]])
+                ax2.annotate(
+                    f"{val:,.1f}",
+                    (val, y),
+                    xytext=(4 if val >= 0 else -4, 0),
+                    textcoords="offset points",
+                    ha="left" if val >= 0 else "right",
+                    va="center",
+                    fontsize=8,
+                    color=INK_2,
+                )
+                ticks.append(y)
+                labels.append(r["trade_id"])
+            ax2.annotate(
+                f"{name} {basis}: CVA {g['netting_set_cva'].iloc[0] / 1e3:,.1f}k",
+                (0, head + 0.25),
+                xycoords=("axes fraction", "data"),
+                fontsize=8.5,
+                color=INK,
+                fontweight="bold",
+                va="center",
+            )
+            y += 1.0
+        ax2.set_yticks(ticks, labels)
+        ax2.set_ylim(y - 0.4, -0.4)
+        ax2.axvline(0, color=AXIS, lw=0.9, zorder=1)
+        ax2.grid(axis="y", visible=False)
+        ax2.set_title("CVA contribution by trade (USD thousands)")
+        ax2.set_xlabel("USD thousands")
+        lo, hi = ax2.get_xlim()
+        ax2.set_xlim(lo - 0.12 * (hi - lo), hi + 0.12 * (hi - lo))
+        fig.suptitle(
+            f"Euler allocation, {n_paths:,} paths from {valuation_date:%Y-%m-%d}. Contributions "
+            "add up to the netting set total; a negative value lowers it. A1 and A2 nearly offset "
+            "(one rate factor), so before 2 years their parts are large and opposite while the "
+            "total is small.",
+            x=0.01,
+            ha="left",
+            fontsize=9,
+            color=INK_2,
+            y=0.0,
+        )
+        fig.tight_layout()
+        return save(fig, path)
