@@ -1,7 +1,7 @@
 # Model documentation: ccr-lab counterparty credit risk engine
 
-Version 1.4 (Phase 1, exposure attribution, assumption study, securities financing,
-SA-CCR benchmark), 2026-12-06. Valuation date of the base
+Version 1.5 (Phase 1, exposure attribution, assumption study, securities financing,
+SA-CCR benchmark, supervisory stress test), 2026-12-06. Valuation date of the base
 run: 2026-11-23.
 
 This document follows the structure that US supervisory guidance on model risk management
@@ -48,6 +48,7 @@ of netting and collateral can be read off directly.
 | CVA estimate | CVA, CS01, rate sensitivity | Indicative only, see below |
 | Netting and collateral analysis | Netting benefit, collateral reduction | Same paths for every basis |
 | Risk drivers and new-trade CVA | Euler contributions to EPE, EEPE and CVA; incremental CVA | Under a CSA with an MTA the split is a convention |
+| Stress testing | PV, EEPE, peak PFE and CVA under the Fed supervisory severely adverse scenario, split by factor | Instantaneous shocks to market levels; model parameters unchanged |
 | SFT haircut and margin analysis | SFT EPE and PFE against haircut, MPoR, collateral type and correlation; Basel comprehensive-approach E* | Exposure only, no SFT CVA |
 
 **Not intended for.**
@@ -261,6 +262,21 @@ standard errors. Results are in section 5 and RESULTS.md.
   class. Variants: no-offset rate formula, A1 across the 5-year bucket edge, MPoR 20 days,
   alpha 1 for a US commercial end-user (12 CFR 217.132(c)(5)(iv)).
 
+### 3.10 Stress test ([notes](docs/notes/stress.md))
+
+- Scenario: the Fed's 2026 supervisory severely adverse scenario (final, February 2026),
+  13 quarters from 2026 Q1, jump-off 2025 Q4.
+- Each quarter is an instantaneous shock to the valuation-date market, measured from the
+  jump-off: changes in the 3M, 5Y and 10Y Treasury yields interpolated in maturity (flat
+  outside) and added to the CMT par yields before a new bootstrap; the percentage changes
+  in the Dow Jones Total Stock Market index and USD per euro applied to SPY and EUR/USD;
+  the change in the BBB spread (BBB yield minus 10Y yield) applied to a BBB name, other
+  names in proportion to their spread.
+- Trades at booked terms; Hull-White parameters, vols, correlations and the EUR rate
+  unchanged; same grid and seed as base. Worst quarter = largest total CVA (A under its CSA
+  plus B). At that quarter, factors are added in the order rates, FX, equity, credit, and
+  also applied alone.
+
 ## 4. Data and data quality
 
 ### 4.1 Sources ([notes](docs/notes/data.md))
@@ -273,6 +289,7 @@ standard errors. Results are in section 5 and RESULTS.md.
 | BAMLC0A3CA, BAMLC0A4CBBB, BAMLH0A0HYM2 | ICE BofA OAS: single-A, BBB, high yield | FRED | CVA spreads |
 | SPY, SPY_ADJ | SPY close and dividend-adjusted close | Yahoo Finance via yfinance | Equity spot, vol, dividend yield, correlation |
 | Euro short-term rate | One value, 2.443% on the valuation date | ECB via FRED | Flat EUR rate (config) |
+| 2026 supervisory scenario | Severely adverse paths (domestic, international) and the historical files for the jump-off quarter | Federal Reserve Board | Stress test |
 
 ### 4.2 Storage and reproducibility
 
@@ -287,6 +304,11 @@ standard errors. Results are in section 5 and RESULTS.md.
   `config/market_params_2026-11-23.yaml`, each with its source, as-of date and the hash of
   the raw file it came from. With the licensed files present, `make calibrate` regenerates
   that file byte for byte (tested).
+- Fed scenario files are in `data/snapshot/2026-12-06/fed/`, hashed in the manifest. The
+  scenario paths are committed. The Fed's historical files carry ICE BofA yield and Dow
+  Jones index history, so they are kept out of git; their jump-off quarter is committed in
+  `config/fed_jumpoff_2026.yaml` with the hashes of the files it came from (tested
+  against them when present).
 - FRED carries only 3 years of ICE BofA history (from 2023-12-05). This is enough for the
   valuation-date spread, not for a long spread history.
 
@@ -342,6 +364,9 @@ the model was dropped or changed.
 | 22 | SPY given the 20% main index equity haircut by look-through (CRE22.49 gives a fund the highest haircut of what it can hold) | E* for S1 and S3 | None if look-through is allowed; 30% haircut otherwise | Note |
 | 23 | SA-CCR comparator 1.4 x EEPE uses the current calibration only, no stressed EPE and no CVA deduction (12 CFR 217.132(d)(2)) | The IMM-style EAD is lower than a full IMM EAD would be | Overstates the SA-CCR / IMM ratio | Note; stress testing is module 12 |
 | 24 | SA-CCR time parameters in calendar years (CRE52.31); the US rule counts business days / 250 | None on this book: no trade is near a bucket edge under one convention and not the other | None | Note |
+| 25 | Stress as an instantaneous shock to market levels; vols, correlations and Hull-White parameters unchanged | No ageing of trades along the scenario; the VIX move (26 to 67) is not passed to exposure | Understates exposure in stress | Note; approach 2 (scenario-path drifts) and a stressed calibration are extensions |
+| 26 | Scenario changes measured from its 2025 Q4 jump-off and applied to 2026-11-23 levels | The stressed 3M yield is 0.77%, not the scenario's 0.1% | Either | Note |
+| 27 | Stress credit mapping: BBB spread change to a BBB name, proportional for others | B (single-A) goes to 387 bp; an additive rule would give 540 bp | Either | Note |
 
 ## 6. Validation
 
@@ -374,10 +399,10 @@ been performed.
 
 ### 6.2 Implementation testing
 
-245 tests, all passing (`make test`). They check properties, not only that the code runs.
+257 tests, all passing (`make test`). They check properties, not only that the code runs.
 CI runs lint and the full suite on Python 3.11 and 3.12 on every push, then reruns the
 pipeline from the snapshot and compares the published exposure, CVA, product,
-attribution, assumption-study, SFT and SA-CCR tables (relative tolerance 1e-6).
+attribution, assumption-study, SFT, SA-CCR and stress tables (relative tolerance 1e-6).
 
 | Area | Key checks | Base-run result |
 |---|---|---|
@@ -391,6 +416,7 @@ attribution, assumption-study, SFT and SA-CCR tables (relative tolerance 1e-6).
 | Attribution (15) | Contributions add up on every path and for every metric; without a band each equals a finite-difference derivative; incremental CVA of a small trade equals its first-dollar CVA; first-dollar <= incremental <= standalone | All pass; three planted errors caught |
 | Assumption study (7, plus 2 curve) | Hazard-held LGD scales CVA exactly; a curve shift moves PV by its DV01; re-struck trades are at market; MPoR raises collateralized CVA; paired standard errors; PCHIP reprices and removes the 20Y jump | All pass; a planted seed change caught |
 | SA-CCR (16) | BCBS 279 example 1 (EAD 569) and the rate part of example 5 (add-on 123) reproduced; SD, MF, MPOR floors, option delta, bucket edges, aggregation formulas, multiplier, both RC formulas and the margined cap by hand; hedging set add-on never above the trades alone (200 random books) | All pass |
+| Stress (12) | Scenario files parse to the published values; a renamed column, missing quarter, blank or out-of-range value, edited file and missing manifest entry are each refused; jump-off matches the Fed's historical files; curve shock interpolation; zero shock reproduces base exactly; parallel shock reprices; credit-only shock leaves exposure unchanged | All pass |
 | Securities financing (32) | Zero vol with 100%+ collateral gives zero exposure; zero vol with 98% gives the exact shortfall; coupon add-back removes coupon spikes; SPY vs cash EE matches a Black closed form; the note is a discounted martingale; EPE monotone in vol, MPoR, maturity, haircut and correlation; CRE22.46, 22.59 and 22.65 by hand | All pass; the zero-vol test found missing coupon interest (about $2,500 at 100% collateral), fixed |
 
 **Single-seed martingale results.** On the base seed, discounted FX shows a max abs z of
@@ -433,6 +459,11 @@ Done in v1:
   rates both approaches net about the same (81.6% and 82.7%); SA-CCR then adds the asset
   classes, which the simulation diversifies (41% lower than the class sum).
 
+- Stress test (section 3.10): worst quarter 2026 Q4. Total CVA (A under its CSA plus B)
+  goes from 84k to 1.63mm. B's CVA rises 22.5x (+2,149%): its receiver swap and EUR sale
+  gain 16.5mm, its exposure rises 11.5x and its spread 4.8x. Peak PFE rises 31% (A
+  uncollateralized), 113% (A collateralized) and 131% (B).
+
 ### 6.5 Findings and open items
 
 | # | Finding | Status |
@@ -449,6 +480,7 @@ Done in v1:
 | F10 | The 2% haircut on the 10Y note covers more than 97.5% of weekly moves (peak PFE 97.5% is 0), while 102% cash against SPY leaves 18% of paths short at close-out | Haircut levels, not model error; documented |
 | F11 | SA-CCR has a cliff at the 5-year bucket edge: A1 ends 5.0027 years out and offsets the 10Y receiver in bucket 3. Two days shorter, A's EAD would be 21% higher (9.58mm against 7.91mm) | Feature of the standard; documented |
 | F12 | 86 of the 680 simulation times duplicate another time to within 1e-10 years: t - MPoR lands on an earlier weekly date and rounding to 10 decimals leaves the two apart. The extra steps have zero length, so results are unaffected, but the grid has 594 distinct dates, not 680 | Open: dedupe with a tolerance at the next recalibration (it changes the random stream, so all numbers move by Monte Carlo noise) |
+| F13 | Under the stress, A is 16mm out of the money to the bank, yet its collateralized EEPE nearly doubles (650k to 1.27mm) and peak PFE reaches 15.1mm. The bank's coupon payments and the FX settlement fall inside the MPoR while A holds collateral the bank posted against them. Mean EE at the 1Y settlement rises from 1.9mm to 10.1mm | Feature of the classical model with unsegregated VM (F1 under stress); documented |
 
 ## 7. Ongoing monitoring plan
 
@@ -469,7 +501,7 @@ the change log. Red stops use of the affected output until resolved.
 | Change in each correlation vs calibrated | Monthly | < 0.2 | 0.2 to 0.4 | > 0.4 | Rates/FX sign matters for FX forwards |
 | PFE backtest, Basel traffic light | Quarterly | Green zone | Yellow zone | Red zone | Phase 2 |
 | CI reproduce step | Each push | Pass | n/a | Fail | Tables must match the snapshot run |
-| Runtime of the base run | Each run | < 2 min | 2 to 5 min | > 5 min | Target 2 min; full run about 65 s |
+| Runtime of the base run | Each run | < 2 min | 2 to 5 min | > 5 min | Target 2 min; full run about 105 s |
 
 Recalibration is annual or when a red or repeated amber appears on a drift metric. Each
 recalibration writes a new market parameters file with its own provenance hashes, and the
@@ -488,7 +520,7 @@ change is logged in section 8.
 | 1.1 | 2026-12-06 | Euler attribution of EPE, EEPE and CVA to trades; incremental CVA of proposed trades | `c4216af` |
 | 1.2 | 2026-12-06 | Assumption study (interpolation, curve level, curve date, MPoR, LGD); PCHIP par interpolation option in the bootstrap | `0ac9ad5` |
 | 1.3 | 2026-12-06 | Securities financing netting sets (repo, securities lending) with the Basel comprehensive-approach benchmark and sensitivity sweeps | `a021297` |
-| 1.4 | 2026-12-06 | SA-CCR EAD (CRE52) for the derivatives netting sets, compared with 1.4 x EEPE by netting set, trade and asset class | this release |
+| 1.4 | 2026-12-06 | SA-CCR EAD (CRE52) for the derivatives netting sets, compared with 1.4 x EEPE by netting set, trade and asset class | `4e131f4` |
+| 1.5 | 2026-12-06 | Stress test with the Fed 2026 severely adverse scenario: data loader with hash checks, mapping to risk factors, every quarter as an instantaneous shock, factor split | this release |
 
-Planned for Phase 2: supervisory stress scenario, PFE and VaR backtests, monitoring
-report, ML surrogate pricer.
+Planned for Phase 2: PFE and VaR backtests, monitoring report, ML surrogate pricer.

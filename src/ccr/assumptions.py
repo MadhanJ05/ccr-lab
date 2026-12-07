@@ -44,7 +44,12 @@ from ccr.config import resolve_path
 from ccr.curves.bootstrap import BootstrapResult, bootstrap_treasury
 from ccr.cva.cva import CreditCurve, cva_paths
 from ccr.data.market import MarketData
-from ccr.exposure.engine import build_profile, exposure_paths, netting_set_value
+from ccr.exposure.engine import (
+    ExposureProfile,
+    build_profile,
+    exposure_paths,
+    netting_set_value,
+)
 from ccr.models.scenario import Scenarios, mc_mean_se, simulate
 from ccr.products.base import Market
 from ccr.products.portfolio import Portfolio, load_portfolio, trade_values
@@ -66,6 +71,7 @@ class Evaluation:
     metrics: dict[Key, dict[str, float]]
     cva_paths: dict[Key, Array]
     sim: str  # simulation id: evaluations with the same id share random numbers
+    profiles: dict[Key, ExposureProfile] | None = None
 
 
 def evaluate(
@@ -83,6 +89,7 @@ def evaluate(
     disc = sc.discount()[:, [sc.index(t) for t in exposure_times]]
     metrics: dict[Key, dict[str, float]] = {}
     paths: dict[Key, Array] = {}
+    profiles: dict[Key, ExposureProfile] = {}
     for name, ns in pf.netting_sets.items():
         v = netting_set_value([values[t.trade_id] for t in ns.trades])
         pv = float(sum(t.price_t0(market) for t in ns.trades))
@@ -107,7 +114,8 @@ def evaluate(
                 "cva_se": float(cva_se),
             }
             paths[name, basis] = cp
-    return Evaluation(metrics, paths, sim)
+            profiles[name, basis] = prof
+    return Evaluation(metrics, paths, sim, profiles)
 
 
 @dataclass
@@ -120,7 +128,8 @@ class Scenario:
     reference: str  # id of the scenario its changes are measured against
 
 
-def _simulate(cfg: dict[str, Any], market: Market, grid: Array) -> Scenarios:
+def simulate_market(cfg: dict[str, Any], market: Market, grid: Array) -> Scenarios:
+    """Simulate ``market`` on ``grid`` with the config's path count, seed and antithetics."""
     s = cfg["simulation"]
     return simulate(
         market.model,
@@ -168,7 +177,7 @@ def run_study(
         # numbers. Booked terms keep the base trades; re-struck trades are at market on curve
         m = market.with_curve(curve)
         book = load_portfolio(resolve_path(cfg, "portfolio"), vd, m) if restrike else pf
-        sc_s = _simulate(cfg, m, sc.times)
+        sc_s = simulate_market(cfg, m, sc.times)
         ev = evaluate(book, trade_values(book, sc_s), sc_s, ex, ns_csa, credit, "base")
         add(sid, group, "assumption", label, ev)
 
@@ -199,7 +208,7 @@ def run_study(
         m = market.with_curve(curve)
         pf_d = load_portfolio(resolve_path(cfg, "portfolio"), d, m)
         grid_d, ex_d = P.simulation_grid(cfg, pf_d, csas)
-        sc_d = _simulate(cfg, m, grid_d)
+        sc_d = simulate_market(cfg, m, grid_d)
         ev = evaluate(pf_d, trade_values(pf_d, sc_d), sc_d, ex_d, ns_csa, credit, "date")
         add("curve_date", "d", "regime", f"Curve of {d:%Y-%m-%d}, re-struck at market", ev)
 
@@ -215,7 +224,7 @@ def run_study(
             for v in variants.values()
         ]
         grid_e = np.unique(np.round(np.concatenate(grids), 10))
-        sc_e = _simulate(cfg, market, grid_e)
+        sc_e = simulate_market(cfg, market, grid_e)
         values_e = trade_values(pf, sc_e)
         ref = f"mpor_{10:g}bd" if 10.0 in mpors else f"mpor_{mpors[0]:g}bd"
         for m, v in variants.items():

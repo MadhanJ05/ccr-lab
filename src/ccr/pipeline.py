@@ -1,5 +1,5 @@
 """Run stages: fetch, load (with data quality), curve, calibrate, models, products, exposure,
-cva, attribution, assumptions, sft, saccr.
+cva, attribution, assumptions, sft, saccr, stress.
 
 Each stage reads the config, writes its outputs under ``reports/`` and returns its main
 result so tests and notebooks can use it directly.
@@ -24,7 +24,7 @@ from ccr.config import resolve_path
 from ccr.curves.bootstrap import BootstrapResult, bootstrap_treasury
 from ccr.curves.risk import cashflow_dv01, cashflow_pv, dv01, key_rate_dv01, par_swap_rate
 from ccr.cva.cva import CreditCurve, cs01, cva_paths, cva_with_se
-from ccr.data import store
+from ccr.data import fed, store
 from ccr.data.fetch import fetch_all
 from ccr.data.market import MarketData
 from ccr.data.snapshot import missing_restricted_files, read_manifest, write_snapshot
@@ -71,7 +71,20 @@ def stage_fetch(cfg: dict[str, Any], snapshot_date: pd.Timestamp | None = None) 
     raw = fetch_all(cfg)
     out = resolve_path(cfg, "snapshot").parent / snapshot_date.strftime("%Y-%m-%d")
     write_snapshot(raw, out, cfg, snapshot_date)
+    stage_fetch_scenario(cfg, out)
     log.info("snapshot written to %s", out)
+    return out
+
+
+def stage_fetch_scenario(cfg: dict[str, Any], snapshot: Path | None = None) -> Path:
+    """Download the Fed scenario CSVs into ``<snapshot>/fed/``, record them in the
+    manifest, and write the jump-off quarter to ``paths.fed_jumpoff``."""
+    snap = snapshot or resolve_path(cfg, "snapshot")
+    entry = fed.fetch_scenarios(cfg["stress"], snap, cfg["data"]["fred"]["user_agent"])
+    log.info("Fed scenario files written to %s: %s", fed.scenario_dir(snap), list(entry["files"]))
+    jump = fed.derive_jumpoff(cfg["stress"], snap)
+    out = jump.to_yaml(resolve_path(cfg, "fed_jumpoff"))
+    log.info("jump-off %s written to %s", jump.quarter, out)
     return out
 
 
@@ -1024,6 +1037,75 @@ def stage_saccr(
     return run
 
 
+def stage_stress(
+    cfg: dict[str, Any],
+    curve_res: BootstrapResult | None = None,
+    sc: Scenarios | None = None,
+    products: tuple[Portfolio, pd.DataFrame, dict[str, np.ndarray]] | None = None,
+) -> Any:
+    """Fed severely adverse scenario as instantaneous shocks: every quarter, the worst
+    quarter against base, and the worst quarter one factor at a time."""
+    from ccr.stress.run import run_stress
+
+    curve_res = curve_res or stage_curve(cfg)
+    sc = sc or stage_models(cfg, curve_res)
+    products = products or stage_products(cfg, curve_res, sc)
+    vd = curve_res.valuation_date
+    scfg = cfg["stress"]
+    path = fed.read_scenario(resolve_path(cfg, "snapshot"), scfg["files"], scfg["scenario"])
+    jump = fed.Jumpoff.from_yaml(resolve_path(cfg, "fed_jumpoff"))
+    if jump.quarter != path.index[0] - 1:
+        raise fed.ScenarioError(
+            f"jump-off {jump.quarter} is not the quarter before the scenario start "
+            f"{path.index[0]}; run `python -m ccr fetch-scenario`"
+        )
+    yields = market_data(cfg).cmt_par_yields(vd)
+    run = run_stress(cfg, curve_res, sc, products, yields, path, jump.values)
+    tables = reports_dir(cfg, "tables")
+    for name, df in [
+        ("stress_scenario", run.scenario),
+        ("stress_quarters", run.quarters),
+        ("stress_factors", run.factors),
+        ("stress_summary", run.summary),
+        ("stress_profiles", run.profiles),
+    ]:
+        df.to_csv(tables / f"{name}.csv", index=False, float_format="%.10g")
+    spreads = pd.DataFrame(
+        [(n, b, s) for n, (b, s) in run.spreads.items()],
+        columns=["netting_set", "spread_base", "spread_stressed"],
+    )
+    spreads.insert(1, "quarter", run.worst_quarter)
+    spreads.to_csv(tables / "stress_spreads.csv", index=False, float_format="%.10g")
+    con = store.connect(resolve_path(cfg, "duckdb"))
+    try:
+        store.write_table(con, "stress_scenario", run.scenario)
+        store.write_table(con, "stress_summary", run.summary)
+    finally:
+        con.close()
+    plots.plot_stress(
+        run.scenario,
+        run.quarters,
+        run.factors,
+        run.worst_quarter,
+        vd,
+        sc.n_paths,
+        reports_dir(cfg, "figures") / "stress.png",
+    )
+    for r in run.summary.itertuples():
+        log.info(
+            "stress %-8s %s %-16s PV %11.0f EEPE %10.0f peak PFE %11.0f CVA %9.0f (%+.1f%%)",
+            r.scenario,
+            r.netting_set,
+            r.basis,
+            r.pv,
+            r.eepe,
+            r.peak_pfe_97_5,
+            r.cva,
+            100 * r.pct_cva,
+        )
+    return run
+
+
 def stage_all(cfg: dict[str, Any]) -> None:
     """Every offline stage, in order, then RESULTS.md and the README blocks."""
     from ccr import report
@@ -1057,6 +1139,8 @@ def stage_all(cfg: dict[str, Any]) -> None:
     lap("sft")
     stage_saccr(cfg, res, sc, prod, exposure)
     lap("saccr")
+    stage_stress(cfg, res, sc, prod)
+    lap("stress")
     times.append(("total", time.perf_counter() - t_start))
     pd.DataFrame(times, columns=["stage", "seconds"]).to_csv(
         reports_dir(cfg, "tables") / "run_timings.csv", index=False, float_format="%.1f"

@@ -223,5 +223,42 @@
       "n_rows": 4257,
       "n_missing": 0
     }
+  },
+  "fed_scenarios": {
+    "scenario_year": 2026,
+    "scenario": "Supervisory Severely Adverse",
+    "fetched_at_utc": "2026-12-07T02:12:12Z",
+    "files": {
+      "2026_Final_Supervisory_Severely_Adverse_Domestic.csv": {
+        "kind": "domestic",
+        "url": "https://www.federalreserve.gov/supervisionreg/files/2026_Final_Supervisory_Severely_Adverse_Domestic.csv",
+        "sha256": "45c2859ae7246c071b69df8623854751f0629b04393957e14fe28bc33c04ebbb",
+        "rows": 13,
+        "restricted": false
+      },
+      "2026_Final_Supervisory_Severely_Adverse_International.csv": {
+        "kind": "international",
+        "url": "https://www.federalreserve.gov/supervisionreg/files/2026_Final_Supervisory_Severely_Adverse_International.csv",
+        "sha256": "207eaf5685ce199611d66e95c131e9e5b1514bb31ebb23e2f58d9048de945741",
+        "rows": 13,
+        "restricted": false
+      },
+      "2026_Final_Historic_Domestic.csv": {
+        "kind": "historic_domestic",
+        "url": "https://www.federalreserve.gov/supervisionreg/files/2026_Final_Historic_Domestic.csv",
+        "sha256": "6d08aadcf82d65dcf36b856792040b82ceceef79a46ff0239afd41e0c4e7f653",
+        "rows": 200,
+        "restricted": true,
+        "license": "Fed scenario history with ICE BofA yields and Dow Jones index levels. Not in git; run `python -m ccr fetch-scenario`."
+      },
+      "2026_Final_Historic_International.csv": {
+        "kind": "historic_international",
+        "url": "https://www.federalreserve.gov/supervisionreg/files/2026_Final_Historic_International.csv",
+        "sha256": "df220ad24d9e9d617b4b3e848ea84e321ddb6ea9974a6dfadca7eda111a4d148",
+        "rows": 200,
+        "restricted": true,
+        "license": "Fed scenario history with ICE BofA yields and Dow Jones index levels. Not in git; run `python -m ccr fetch-scenario`."
+      }
+    }
   }
 }

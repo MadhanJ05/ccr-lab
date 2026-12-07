@@ -15,6 +15,7 @@ matplotlib.use("Agg")  # file output only, no display needed
 
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 
 # Categorical slots in fixed order (validated palette, light surface).
@@ -649,6 +650,105 @@ def plot_saccr(summary, trades, valuation_date, n_paths: int, path: Path) -> Pat
             f"SA-CCR (CRE52) at {valuation_date:%Y-%m-%d} against the internal-model form "
             f"1.4 x EEPE from {n_paths:,} paths. A collateralized is margined (MPoR 10 "
             "business days); the others are unmargined.",
+            x=0.01,
+            ha="left",
+            fontsize=9,
+            color=INK_2,
+            y=0.0,
+        )
+        fig.tight_layout()
+        return save(fig, path)
+
+
+def plot_stress(
+    scenario, quarters, factors, worst: str, valuation_date, n_paths: int, path: Path
+) -> Path:
+    """Fed severely adverse scenario as instantaneous shocks.
+
+    Left: the scenario's changes from its jump-off quarter, rates and the BBB spread in bp
+    (top), equity and EUR/USD in percent (bottom). Right: CVA change against base for every
+    quarter applied as a shock (top), and the worst quarter split by factor (bottom).
+    """
+    sc = scenario[scenario["quarter"] != "jump-off"].reset_index(drop=True)
+    x = np.arange(len(sc))
+    qlabels = [q.replace("Q", " Q") for q in sc["quarter"]]
+    rows = (
+        quarters[quarters["scenario"] != "base"][["netting_set", "basis"]]
+        .drop_duplicates()
+        .itertuples(index=False)
+    )
+    keys = [(r.netting_set, r.basis) for r in rows]
+    colors = {k: SERIES[i] for i, k in enumerate(keys)}
+    wi = list(sc["quarter"]).index(worst)
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(2, 2, figsize=(12.5, 7.6))
+        (a1, a3), (a2, a4) = axes
+        for i, (col, lab) in enumerate(
+            [
+                ("d_t3m_bp", "3M Treasury"),
+                ("d_t5y_bp", "5Y Treasury"),
+                ("d_t10y_bp", "10Y Treasury"),
+                ("d_bbb_spread_bp", "BBB spread"),
+            ]  # fmt: skip
+        ):
+            a1.plot(x, sc[col], color=SERIES[i], label=lab)
+        a1.axhline(0, color=AXIS, lw=0.9)
+        a1.set_ylabel("change from jump-off, bp")
+        a1.set_title("Scenario: rates and BBB spread")
+        a1.legend(loc="upper right", bbox_to_anchor=(1.0, 0.43), ncols=2)
+        for i, (col, lab) in enumerate([("equity_return", "Equity (DJ Total Market)"),
+                                        ("fx_return", "EUR/USD")]):  # fmt: skip
+            a2.plot(x, 100 * sc[col], color=SERIES[i], label=lab)
+        a2.axhline(0, color=AXIS, lw=0.9)
+        a2.set_ylabel("change from jump-off, %")
+        a2.set_title("Scenario: equity and EUR/USD")
+        a2.legend(loc="lower right")
+        for ax in (a1, a2):
+            ax.set_xticks(x[::2], qlabels[::2])
+            ax.axvline(wi, color=INK_2, lw=0.8, ls=":")
+
+        for k in keys:
+            q = quarters[(quarters["netting_set"] == k[0]) & (quarters["basis"] == k[1])]
+            q = q[q["scenario"] != "base"].set_index("scenario").loc[sc["quarter"]]
+            a3.plot(x, 100 * q["pct_cva"], color=colors[k], label=f"{k[0]} {k[1]}")
+        a3.axvline(wi, color=INK_2, lw=0.8, ls=":")
+        a3.annotate(
+            f"worst quarter {qlabels[wi]}",
+            (wi, a3.get_ylim()[1]),
+            xytext=(4, -10),
+            textcoords="offset points",
+            fontsize=8,
+            color=INK_2,
+        )
+        a3.set_xticks(x[::2], qlabels[::2])
+        a3.set_ylabel("CVA change against base, %")
+        a3.set_title("CVA with each quarter applied as an instantaneous shock")
+        a3.legend(loc="upper right")
+
+        f = factors[factors["scenario"] != "base"]
+        cum = ["rates", "rates+fx", "rates+fx+equity", "all"]
+        steps = ["Rates", "+ FX", "+ Equity", "+ Credit spread", "Total"]
+        h = 0.8 / max(len(keys), 1)
+        for j, k in enumerate(keys):
+            g = f[(f["netting_set"] == k[0]) & (f["basis"] == k[1])].set_index("scenario")["d_cva"]
+            levels = [0.0] + [float(g[c]) for c in cum]
+            vals = [levels[i + 1] - levels[i] for i in range(len(cum))] + [levels[-1]]
+            y = np.arange(len(steps)) + (j - (len(keys) - 1) / 2) * h
+            a4.barh(y, [v / 1e3 for v in vals], height=h * 0.9, color=colors[k],
+                    label=f"{k[0]} {k[1]}")  # fmt: skip
+        a4.axvline(0, color=AXIS, lw=0.9)
+        a4.set_yticks(np.arange(len(steps)), steps)
+        a4.set_ylim(len(steps) - 0.5, -0.5)
+        a4.grid(axis="y", visible=False)
+        a4.set_xlabel("CVA change against base, USD thousands")
+        a4.set_title(f"{qlabels[wi]}: CVA change added one factor at a time")
+        a4.legend(loc="center right")
+        first = pd.Period(sc["quarter"].iloc[0], freq="Q")
+        jump = str(first - 1).replace("Q", " Q")
+        fig.suptitle(
+            f"Fed {first.year} supervisory severely adverse scenario, changes from its {jump} "
+            f"jump-off applied to the market of {valuation_date:%Y-%m-%d}; booked trades, "
+            f"{n_paths:,} paths, same random numbers as base.",
             x=0.01,
             ha="left",
             fontsize=9,

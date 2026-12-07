@@ -6,14 +6,14 @@ jointly, and prices a portfolio of swaps, FX forwards and equity options on ever
 From those paths it computes EE, PFE, EPE and EEPE per netting set, with netting and a
 variation margin CSA, and unilateral CVA from market credit spreads. It also measures
 repo and securities lending exposure against haircuts and the Basel comprehensive
-approach, and benchmarks its EEPE against the Basel standardised EAD (SA-CCR). Market data
-is real
+approach, benchmarks its EEPE against the Basel standardised EAD (SA-CCR), and stresses the
+book under the Fed's supervisory severely adverse scenario. Market data is real
 (FRED, Yahoo Finance) and frozen in a snapshot, trades are synthetic, and `make all`
 regenerates every number and figure below.
 
 **Status:** Phase 1 (core engine) complete. Phase 2 in progress: exposure attribution,
-the assumption study, securities financing and the SA-CCR benchmark done; stress testing,
-backtesting and ML surrogate next.
+the assumption study, securities financing, the SA-CCR benchmark and the stress test done;
+backtesting, monitoring and the ML surrogate next.
 
 ![Exposure profiles](reports/figures/exposure_profiles.png)
 
@@ -83,6 +83,16 @@ What stands out:
 
 ![SA-CCR benchmark](reports/figures/saccr.png)
 
+- Stress test: the Fed's 2026 severely adverse scenario, each quarter applied as an
+  instantaneous shock, is worst in 2026 Q4. Total CVA goes from $84k to $1.63mm. Nearly
+  all of it is B: rates and the euro fall, so its receiver swap and EUR sale become a
+  $16.5mm claim on a counterparty whose spread goes from 80 to 387 bp. A loses $17mm and has
+  no first-year exposure left, yet under its CSA its EEPE nearly doubles: the bank now
+  makes the payments, and each one inside the margin period of risk leaves A holding
+  collateral the bank posted.
+
+![Stress test](reports/figures/stress.png)
+
 ## Methodology
 
 | Step | Method | Notes |
@@ -96,6 +106,7 @@ What stands out:
 | Attribution | Euler allocation of EE, EPE, EEPE and CVA to trades (collateral split pro rata under the CSA), incremental and first-dollar CVA of proposed trades | [attribution](docs/notes/attribution.md) |
 | Assumptions | PV, EEPE, peak PFE and CVA under other curve interpolations, curve levels and dates, MPoRs and LGDs, one change at a time on common random numbers | [assumptions](docs/notes/assumptions.md) |
 | Securities financing | Repo and securities lending with daily remargining and a 5-day MPoR, Treasury collateral repriced on the paths, Basel comprehensive approach (CRE22) benchmark, haircut, volatility, correlation and MPoR sweeps | [sft](docs/notes/sft.md) |
+| Stress test | Fed 2026 supervisory severely adverse scenario: Treasury yields to the curve, BBB spread to hazard rates, equity index to SPY, USD per euro to EUR/USD; every quarter as an instantaneous shock on common random numbers; factor split | [stress](docs/notes/stress.md) |
 | SA-CCR | Basel CRE52 EAD (RC, multiplier, rate buckets, FX and equity add-ons, margined maturity factor and cap) against 1.4 x EEPE by netting set, trade and asset class; BCBS 279 worked examples reproduced | [saccr](docs/notes/saccr.md) |
 
 Model documentation in the structure of SR 11-7 (purpose, methodology, data,
@@ -104,7 +115,7 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 ## Validation
 
 <!-- validation:start -->
-- 245 tests: 245 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
+- 257 tests: 257 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
 - Curve: the 11 Treasury inputs reprice to within 7.4e-12 bp.
 - Hull-White martingale test: E[D(0,t) P(t,T)] = P(0,T) within 1.21 standard errors over 2,291 (t, T) pairs.
 - Discounted FX and SPY are martingales: max |z| 2.58 and 2.14 over 679 dates; 2.15 and 1.92 pooled over 20 more seeds (200,000 paths).
@@ -115,6 +126,7 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 - Assumption study: each row changes one input; LGD with the hazard held scales CVA exactly; a curve shift moves PV by its DV01; re-struck trades are at market; rows on the base paths have paired standard errors.
 - Securities financing: zero volatility with full collateral gives zero exposure (to 1e-12 of notional, coupons inside the MPoR included); SPY lent against cash matches a Black closed form; EPE rises with volatility, MPoR and collateral maturity and falls with collateral level and lent-collateral correlation; Basel E* checked by hand against CRE22.46 and CRE22.65.
 - SA-CCR: reproduces the EAD of Basel worked example 1 (BCBS 279) and the interest rate add-on of example 5; each component (supervisory duration, maturity factors, option delta, bucket and hedging set aggregation, multiplier, margined replacement cost, the cap at the unmargined EAD) is checked by hand.
+- Stress: the scenario files parse to the published values and each fault type is caught; a quarter equal to the jump-off reproduces the base run exactly; a credit-only shock leaves exposure unchanged and raises CVA; a parallel curve shock moves every par yield by the shock and still reprices.
 <!-- validation:end -->
 
 Every module's tests prove a property (repricing, martingales, closed forms, limiting
@@ -133,7 +145,7 @@ make all       # lint, tests, every stage from the snapshot, RESULTS.md and this
 `make all` needs no internet and no licensed data: it runs from the committed snapshot and
 the committed market parameters file. `make data` downloads the licensed series (below),
 after which `make calibrate` regenerates the parameters file byte for byte. The full run
-takes about a minute on a laptop.
+takes under two minutes on a laptop.
 
 ## Limitations
 
@@ -151,6 +163,8 @@ takes about a minute on a laptop.
   Treasury short rate, no liquidation cost at close-out, no SFT CVA.
 - **SA-CCR comparison.** 1.4 x EEPE uses the current calibration only: no stressed EPE
   and no CVA deduction, so it is not a full internal-model EAD.
+- **Stress test.** Instantaneous shocks to market levels only: vols and correlations stay
+  at their calibrated values, and trades do not age along the scenario.
 - **CVA.** Unilateral, no wrong-way risk, fixed LGD.
 - **Portfolio.** Synthetic, all trades new and at market on the valuation date, no
   business-day adjustment.
@@ -158,18 +172,22 @@ takes about a minute on a laptop.
 ## Data licensing
 
 The snapshot in `data/snapshot/2026-12-06/` commits only public data: Treasury yields and
-USD/EUR (Federal Reserve) and SOFR (New York Fed). Two sources are kept out of git:
+USD/EUR (Federal Reserve), SOFR (New York Fed) and the Fed's 2026 severely adverse scenario
+paths. Three sources are kept out of git:
 
 - **ICE BofA credit spreads** (via FRED). ICE licenses them for internal use only and
   prohibits redistribution.
 - **SPY prices** (Yahoo Finance via yfinance). Yahoo's terms do not allow redistribution.
+- **The Fed's historical scenario files.** They carry ICE BofA yield and Dow Jones index
+  history. Only their last quarter (the scenario's jump-off) is committed, in
+  [config/fed_jumpoff_2026.yaml](config/fed_jumpoff_2026.yaml).
 
 `make data` downloads them into a new local snapshot. The manifest stores their SHA-256
 hashes, so a local copy can be checked against the one used for the published results.
 Only derived values (the two spreads on the valuation date, SPY spot, vols, correlations)
 are committed, in [config/market_params_2026-11-23.yaml](config/market_params_2026-11-23.yaml).
 No spread or price history is in git. Without the licensed files every stage still runs;
-the two tests that recompute values from them are skipped.
+the three tests that recompute values from them are skipped.
 
 The MIT license in `LICENSE` covers the code. The data belongs to its sources and is used
 under their own terms.
@@ -181,7 +199,7 @@ config/        run configuration, portfolio, CSA terms, market parameters file
 data/snapshot/ frozen market data with a hashed manifest
 sql/           report queries run against DuckDB
 src/ccr/       data/ curves/ models/ products/ exposure/ collateral/ (CSA, SFTs) cva/ attribution/
-               saccr/ (CRE52 and the product mapping)
+               saccr/ (CRE52 and the product mapping) stress/ (Fed scenario mapping and runs)
                pipeline.py (stages), assumptions.py (study), report.py (RESULTS.md),
                plots.py, cli.py
 tests/         pytest suite

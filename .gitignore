@@ -11,6 +11,7 @@ dist/
 # Licensed market data: kept locally, never committed (see README, "Data licensing")
 data/snapshot/*/ice.csv
 data/snapshot/*/yahoo.csv
+data/snapshot/*/fed/*Historic*
 
 # Derived data (rebuilt from data/snapshot/ by `make load`)
 data/ccr.duckdb

@@ -1,0 +1,26 @@
+description: 'Jump-off quarter of the Fed supervisory scenario: the last historical quarter before the
+  scenario starts. Written by `python -m ccr fetch-scenario` from the Fed''s historical CSVs, which are
+  not in git (they carry ICE and index history). Do not edit by hand.'
+quarter: 2025Q4
+values:
+  t3m: 3.7
+  t5y: 3.7
+  t10y: 4.1
+  bbb: 5.1
+  equity: 67501.5
+  vix: 26.4
+  eurusd: 1.174
+units:
+  t3m: percent
+  t5y: percent
+  t10y: percent
+  bbb: percent
+  equity: index level
+  vix: index level
+  eurusd: USD per EUR
+provenance:
+  source: Federal Reserve 2026 supervisory stress test scenarios
+  files:
+    2026_Final_Historic_Domestic.csv: 6d08aadcf82d65dcf36b856792040b82ceceef79a46ff0239afd41e0c4e7f653
+    2026_Final_Historic_International.csv: df220ad24d9e9d617b4b3e848ea84e321ddb6ea9974a6dfadca7eda111a4d148
+  snapshot: '2026-12-06'

@@ -39,7 +39,8 @@ jobs:
           mkdir -p /tmp/published
           for f in exposure_summary cva products attribution_trades incremental_cva \
                    assumption_study sft_summary sft_sweeps saccr_summary saccr_trades \
-                   saccr_variants saccr_classes; do
+                   saccr_variants saccr_classes stress_summary stress_quarters stress_factors \
+                   stress_scenario stress_spreads stress_profiles; do
             cp reports/tables/$f.csv /tmp/published/
           done
           python -m ccr run --config config/base.yaml
@@ -50,7 +51,9 @@ jobs:
           for f in ["exposure_summary.csv", "cva.csv", "products.csv",
                     "attribution_trades.csv", "incremental_cva.csv", "assumption_study.csv",
                     "sft_summary.csv", "sft_sweeps.csv", "saccr_summary.csv", "saccr_trades.csv",
-                    "saccr_variants.csv", "saccr_classes.csv"]:
+                    "saccr_variants.csv", "saccr_classes.csv", "stress_summary.csv",
+                    "stress_quarters.csv", "stress_factors.csv", "stress_scenario.csv",
+                    "stress_spreads.csv", "stress_profiles.csv"]:
               old = pd.read_csv(f"/tmp/published/{f}")
               new = pd.read_csv(f"reports/tables/{f}")
               num = old.select_dtypes("number").columns

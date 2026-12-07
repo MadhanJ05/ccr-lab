@@ -19,6 +19,7 @@ paths:
   snapshot: data/snapshot/2026-12-06
   duckdb: data/ccr.duckdb
   market_params: config/market_params_2026-11-23.yaml   # written by `make calibrate`
+  fed_jumpoff: config/fed_jumpoff_2026.yaml            # written by `python -m ccr fetch-scenario`
   portfolio: config/portfolio.yaml
   csa: config/csa.yaml
   reports: reports
@@ -194,3 +195,20 @@ saccr:
   commercial_end_user_variant: [B]         # US rule: alpha = 1 for a commercial end-user
                                            # (12 CFR 217.132(c)(5)(iv)); B is a corporate hedger
   mpor_variant_business_days: 20           # CRE52.51 floor for large or illiquid netting sets
+
+stress:
+  # Federal Reserve supervisory stress test scenario, applied as instantaneous shocks
+  # (module 12). `python -m ccr fetch-scenario` downloads the four CSVs into
+  # <snapshot>/fed/, records their hashes in the manifest and writes paths.fed_jumpoff.
+  scenario_year: 2026
+  scenario: Supervisory Severely Adverse
+  url: "https://www.federalreserve.gov/supervisionreg/files/{file}"
+  files:
+    domestic: 2026_Final_Supervisory_Severely_Adverse_Domestic.csv
+    international: 2026_Final_Supervisory_Severely_Adverse_International.csv
+    historic_domestic: 2026_Final_Historic_Domestic.csv
+    historic_international: 2026_Final_Historic_International.csv
+  # the historical files carry ICE BofA yield and Dow Jones index history: not in git,
+  # only their jump-off quarter is committed (paths.fed_jumpoff)
+  restricted_files: [historic_domestic, historic_international]
+  restricted_note: "Fed scenario history with ICE BofA yields and Dow Jones index levels. Not in git; run `python -m ccr fetch-scenario`."

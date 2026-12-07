@@ -85,6 +85,16 @@ def collect(cfg: dict[str, Any]) -> dict[str, Any]:
         "saccr_trades": read("saccr_trades") if (t / "saccr_trades.csv").exists() else None,
         "saccr_variants": read("saccr_variants") if (t / "saccr_variants.csv").exists() else None,
         "saccr_classes": read("saccr_classes") if (t / "saccr_classes.csv").exists() else None,
+        **{
+            k: read(k) if (t / f"{k}.csv").exists() else None
+            for k in (
+                "stress_summary",
+                "stress_quarters",
+                "stress_factors",
+                "stress_scenario",
+                "stress_spreads",
+            )
+        },
         "tests": test_summary(resolve_path(cfg, "reports") / "junit.xml"),
     }
 
@@ -433,6 +443,90 @@ def saccr_section(d: dict[str, Any]) -> str | None:
     )
 
 
+def stress_section(d: dict[str, Any]) -> str | None:
+    """Phase 2, module 12: Fed severely adverse scenario as instantaneous shocks."""
+    keys = ["stress_summary", "stress_quarters", "stress_factors", "stress_scenario"]
+    if any(d.get(k) is None for k in keys) or d.get("stress_spreads") is None:
+        return None
+    sm, qt, fa, sc = (d[k] for k in keys)
+    sp = d["stress_spreads"]
+    worst = str(sm.loc[sm["scenario"] != "base", "scenario"].iloc[0])
+    w = sc[sc["quarter"] == worst].iloc[0]
+    jump = sc[sc["quarter"] == "jump-off"].iloc[0]
+    shock = (
+        f"In {worst.replace('Q', ' Q')} the scenario has the 3M Treasury "
+        f"{w['d_t3m_bp']:+.0f} bp, 5Y {w['d_t5y_bp']:+.0f} bp, 10Y {w['d_t10y_bp']:+.0f} bp, "
+        f"BBB spread {w['bbb_spread_pct']:.1f}% ({w['d_bbb_spread_bp']:+.0f} bp from "
+        f"{jump['bbb'] - jump['t10y']:.1f}%), equity {_pct(w['equity_return'])} and EUR/USD "
+        f"{_pct(w['fx_return'])} against its jump-off quarter."
+    )
+    spreads = ", ".join(
+        f"{r['netting_set']} {1e4 * r['spread_base']:.0f} bp to {1e4 * r['spread_stressed']:.0f} bp"
+        for _, r in sp.iterrows()
+    )
+    lines = [
+        "| Netting set | Basis | PV base | PV stressed | EEPE base | EEPE stressed "
+        "| Peak PFE 97.5% base | stressed | change | CVA base | CVA stressed (SE of change) "
+        "| change |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    base = sm[sm["scenario"] == "base"].set_index(["netting_set", "basis"])
+    st = sm[sm["scenario"] == worst].set_index(["netting_set", "basis"])
+    for key, r in st.iterrows():
+        b = base.loc[key]
+        lines.append(
+            f"| {key[0]} | {key[1]} | {_usd(b['pv'])} | {_usd(r['pv'])} | {_usd(b['eepe'])} "
+            f"| {_usd(r['eepe'])} | {_usd(b['peak_pfe_97_5'])} | {_usd(r['peak_pfe_97_5'])} "
+            f"| {100 * r['pct_peak_pfe_97_5']:+.1f}% | {_usd(b['cva'])} | {_usd(r['cva'])} "
+            f"({_se(r['d_cva_se'])}) | {100 * r['pct_cva']:+.1f}% |"
+        )
+    steps = [("rates", "Rates"), ("rates+fx", "+ FX"), ("rates+fx+equity", "+ Equity"),
+             ("all", "+ Credit spread")]  # fmt: skip
+    fac_lines = [
+        "| Netting set | Basis | Rates | + FX | + Equity | + Credit spread | Total "
+        "| Credit alone | Interaction (alone) |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    f = fa[fa["scenario"] != "base"].set_index(["scenario", "netting_set", "basis"])["d_cva"]
+    for key in st.index:
+        levels = [0.0] + [float(f[(s, *key)]) for s, _ in steps]
+        inc = [levels[i + 1] - levels[i] for i in range(len(steps))]
+        alone = sum(float(f[(s, *key)]) for s in ("rates", "fx", "equity", "credit"))
+        fac_lines.append(
+            f"| {key[0]} | {key[1]} | "
+            + " | ".join(_signed(x) for x in inc)
+            + f" | {_signed(levels[-1])} | {_signed(float(f[('credit', *key)]))} "
+            f"| {_signed(levels[-1] - alone)} |"
+        )
+    tot = qt.drop_duplicates("scenario")[["scenario", "total_cva"]]
+    base_tot = float(tot.loc[tot["scenario"] == "base", "total_cva"].iloc[0])
+    q_lines = ["| Quarter | Total CVA | Change |", "|---|---|---|"]
+    for _, r in tot[tot["scenario"] != "base"].iterrows():
+        b = "**" if r["scenario"] == worst else ""
+        q = r["scenario"].replace("Q", " Q")
+        chg = f"{100 * (r['total_cva'] / base_tot - 1):+.0f}%"
+        q_lines.append(f"| {b}{q}{b} | {b}{_usd(r['total_cva'])}{b} | {chg} |")
+    return (
+        "### Stress test: Fed supervisory severely adverse scenario\n\n"
+        "Each quarter of the Fed's severely adverse scenario is applied to the valuation-date "
+        "market as an instantaneous shock, measured from the scenario's jump-off quarter: "
+        "Treasury yield changes to the curve, the BBB spread change to the hazard rates, the "
+        "equity index to SPY, the euro rate to EUR/USD. Trades keep their booked terms; vols "
+        "and correlations stay at their calibrated values; same paths as base. The worst "
+        "quarter has the largest total CVA (A under its CSA plus B). USD. Discussion: "
+        "[docs/notes/stress.md](docs/notes/stress.md).\n\n"
+        f"Worst quarter: **{worst.replace('Q', ' Q')}**. {shock} Credit spreads: {spreads}.\n\n"
+        + "\n".join(lines)
+        + f"\n\nTotal CVA (A collateralized + B): {_usd(base_tot)} base. By quarter:\n\n"
+        + "\n".join(q_lines)
+        + f"\n\nCVA change at {worst.replace('Q', ' Q')}, adding one factor at a time in the "
+        "order rates, FX, equity, credit (the steps add up to the total). The last two "
+        "columns apply each factor alone: the credit change alone, and what the four "
+        "single-factor changes leave unexplained, which is large because CVA is roughly "
+        "spread times exposure.\n\n" + "\n".join(fac_lines)
+    )
+
+
 def validation_lines(d: dict[str, Any]) -> list[str]:
     mart, ln, po, pr = d["mart"], d["lognormal"], d["pooled"], d["products"]
     n = d["tests"]
@@ -502,6 +596,16 @@ def validation_lines(d: dict[str, Any]) -> list[str]:
             if d.get("saccr") is not None
             else []
         ),
+        *(
+            [
+                "- Stress: the scenario files parse to the published values and each fault "
+                "type is caught; a quarter equal to the jump-off reproduces the base run "
+                "exactly; a credit-only shock leaves exposure unchanged and raises CVA; a "
+                "parallel curve shock moves every par yield by the shock and still reprices."
+            ]
+            if d.get("stress_summary") is not None
+            else []
+        ),
     ]
 
 
@@ -515,7 +619,7 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
         f"{float(timings.loc[timings['stage'] == 'total', 'seconds'].iloc[0]):.0f} s for the "
         "full `run` (load, curve, models with the 20-seed pooled check, products, exposure "
         "with the convergence runs, CVA with two curve-shift runs, attribution, assumption "
-        "study, securities financing, SA-CCR)"
+        "study, securities financing, SA-CCR, stress test with 18 re-simulations)"
         if timings is not None
         else "not recorded"
     )
@@ -582,6 +686,7 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
         assumptions_section(d),
         sft_section(d),
         saccr_section(d),
+        stress_section(d),
     ]
     phase2 = "\n\n".join(x for x in sections if x) or "Not started."
     body = f"""# Results
