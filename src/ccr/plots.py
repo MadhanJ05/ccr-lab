@@ -757,3 +757,111 @@ def plot_stress(
         )
         fig.tight_layout()
         return save(fig, path)
+
+
+def _pfe_band(ax, w: pd.DataFrame, title: str) -> None:
+    """Model 2.5% to 97.5% band of the value change against the realized change ($mm)."""
+    w = w.sort_values("start")
+    x = w["start"]
+    lo, hi = (w["q_lo"] - w["v0"]) / 1e6, (w["q_hi"] - w["v0"]) / 1e6
+    real = (w["realized"] - w["v0"]) / 1e6
+    ax.fill_between(x, lo, hi, step="mid", color=SERIES[0], alpha=0.18, lw=0,
+                    label="model 2.5% to 97.5%")  # fmt: skip
+    ax.plot(x, real, "o", ms=2.6, color=INK_2, label="realized")
+    hit = w["exceed_hi"] | w["exceed_lo"]
+    ax.plot(x[hit], real[hit], "o", ms=6, mfc="none", mec=SERIES[7], mew=1.4,
+            label=f"outside the band ({int(w['exceed_hi'].sum())} above, "
+            f"{int(w['exceed_lo'].sum())} below)")  # fmt: skip
+    ax.axhline(0, color=AXIS, lw=0.9)
+    lo_y, hi_y = ax.get_ylim()
+    ax.set_ylim(lo_y - 0.22 * (hi_y - lo_y), hi_y)  # room for the legend row
+    ax.set_ylabel("1-month value change, USD mm")
+    ax.set_title(title)
+    ax.legend(loc="lower center", ncols=3, fontsize=8)
+
+
+def plot_backtest(
+    windows: pd.DataFrame,
+    pfe_summary: pd.DataFrame,
+    overlap: pd.DataFrame,
+    var_days: pd.DataFrame,
+    path: Path,
+) -> Path:
+    """PFE and VaR backtests.
+
+    Top: each netting set's 1-month value change against the model band, monthly start
+    dates. Middle left: exceedances per portfolio in each tail against the expected count.
+    Middle right: daily realized P&L of the book against the 99% VaR and 97.5% ES.
+    Bottom left: model over historical zero-rate vol at the shortest and longest fit
+    tenor. Bottom right: exceedance rate with monthly windows, with overlapping weekly
+    windows, and the range over the non-overlapping weekly subsamples.
+    """
+    mo = windows[windows["frequency"] == "monthly"]
+    sm = pfe_summary[pfe_summary["frequency"] == "monthly"].reset_index(drop=True)
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(3, 2, figsize=(12.5, 11.5))
+        (a1, a2), (a3, a4), (a5, a6) = axes
+        _pfe_band(a1, mo[mo["portfolio"] == "A"], "Netting set A: realized vs model, 1 month")
+        _pfe_band(a2, mo[mo["portfolio"] == "B"], "Netting set B: realized vs model, 1 month")
+
+        x = np.arange(len(sm))
+        wd = 0.38
+        a3.bar(x - wd / 2 - 0.01, sm["x_hi"], wd, color=SERIES[0], label="above 97.5%")
+        a3.bar(x + wd / 2 + 0.01, sm["x_lo"], wd, color=SERIES[1], label="below 2.5%")
+        exp = float(sm["expected"].iloc[0])
+        a3.axhline(exp, color=INK_2, lw=1.0, ls="--")
+        a3.annotate(f"expected {exp:.1f}", (len(sm) - 0.5, exp), xytext=(0, 3),
+                    textcoords="offset points", ha="right", fontsize=8, color=INK_2)  # fmt: skip
+        a3.set_xticks(x, sm["portfolio"])
+        a3.set_ylabel("exceedances")
+        a3.set_title(f"Exceedances in {int(sm['n'].iloc[0])} monthly windows")
+        a3.set_ylim(0, 1.3 * max(sm["x_hi"].max(), sm["x_lo"].max()))
+        a3.legend(loc="upper left", ncols=2)
+
+        v = var_days.sort_values("date")
+        a4.bar(v["date"], v["realized_pnl"] / 1e3, width=1.0, color=AXIS, label="realized P&L")
+        a4.plot(v["date"], -v["var"] / 1e3, color=SERIES[0], lw=1.4, label="-VaR 99%")
+        a4.plot(v["date"], -v["es"] / 1e3, color=SERIES[1], lw=1.0, ls="--", label="-ES 97.5%")
+        e = v[v["exception"]]
+        a4.plot(e["date"], e["realized_pnl"] / 1e3, "o", ms=6, mfc="none", mec=SERIES[7],
+                mew=1.4, label=f"exception ({len(e)})")  # fmt: skip
+        a4.axhline(0, color=AXIS, lw=0.9)
+        a4.set_ylabel("1-day P&L of the book, USD thousands")
+        a4.set_title(f"Historical VaR backtest, {len(v)} days")
+        top = 1.1 * float(v["realized_pnl"].max()) / 1e3
+        a4.set_ylim(-1.5 * float(v["var"].max()) / 1e3, top)
+        a4.legend(loc="lower center", ncols=4)
+
+        w = mo[mo["portfolio"] == "A"].sort_values("start")
+        a5.plot(w["start"], w["model_hist_vol_short"], color=SERIES[0], label="2Y zero rate")
+        a5.plot(w["start"], w["model_hist_vol_long"], color=SERIES[2], label="10Y zero rate")
+        a5.axhline(1.0, color=AXIS, lw=0.9)
+        bound = w["hw_a_at_bound"].to_numpy(bool)
+        if bound.any():
+            a5.fill_between(w["start"], 0, 1, where=bound, step="mid", color=INK_2, alpha=0.08,
+                            lw=0, transform=a5.get_xaxis_transform(),
+                            label="mean reversion at its lower bound")  # fmt: skip
+        a5.set_ylabel("model vol / historical vol")
+        a5.set_title("Hull-White fit: model over historical zero-rate vol")
+        a5.legend(loc="upper right")
+
+        o = overlap[overlap["tail"] == "hi"]
+        names = list(sm["portfolio"])
+        om = o[o["frequency"] == "monthly"].set_index("portfolio").loc[names]
+        ow = o[o["frequency"] == "weekly"].set_index("portfolio").loc[names]
+        sub_lo = ow["sub_x_min"] / ow["sub_n_min"]
+        sub_hi = ow["sub_x_max"] / ow["sub_n_min"]
+        k = int(ow["subsamples"].iloc[0])
+        a6.vlines(x, 100 * sub_lo, 100 * sub_hi, color=SERIES[2], lw=4, alpha=0.5,
+                  label=f"weekly, {k} non-overlapping subsamples")  # fmt: skip
+        a6.plot(x - 0.12, 100 * om["rate"], "o", color=SERIES[0], label="monthly, no overlap")
+        a6.plot(x + 0.12, 100 * ow["rate"], "D", ms=5, color=SERIES[1],
+                label="weekly, overlapping")  # fmt: skip
+        a6.axhline(2.5, color=INK_2, lw=1.0, ls="--")
+        a6.set_xticks(x, names)
+        a6.set_ylabel("exceedance rate above 97.5%, %")
+        a6.set_title("Overlapping windows: same data, more noise")
+        a6.set_ylim(0, 1.45 * max(om["rate"].max(), ow["rate"].max(), sub_hi.max()) * 100)
+        a6.legend(loc="upper left", ncols=2)
+        fig.tight_layout(h_pad=2.0)
+        return save(fig, path)

@@ -93,6 +93,11 @@ def collect(cfg: dict[str, Any]) -> dict[str, Any]:
                 "stress_factors",
                 "stress_scenario",
                 "stress_spreads",
+                "backtest_pfe_summary",
+                "backtest_pfe_overlap",
+                "backtest_pfe_windows",
+                "backtest_var_summary",
+                "monitoring",
             )
         },
         "tests": test_summary(resolve_path(cfg, "reports") / "junit.xml"),
@@ -527,6 +532,158 @@ def stress_section(d: dict[str, Any]) -> str | None:
     )
 
 
+WHAT_IT_TESTS = {
+    "A": "netting set A",
+    "B": "netting set B",
+}
+
+
+def _p(x: float) -> str:
+    return f"{x:.3f}" if x >= 0.001 else f"{x:.0e}"
+
+
+def backtest_section(d: dict[str, Any]) -> str | None:
+    """Phase 2, module 13: PFE and VaR backtests."""
+    keys = ["backtest_pfe_summary", "backtest_pfe_overlap", "backtest_pfe_windows",
+            "backtest_var_summary"]  # fmt: skip
+    if any(d.get(k) is None for k in keys):
+        return None
+    sm, ov, win, vs = (d[k] for k in keys)
+    trades = d["products"].set_index("trade_id") if d.get("products") is not None else None
+    mo = sm[sm["frequency"] == "monthly"]
+
+    def label(name: str) -> str:
+        if name in WHAT_IT_TESTS:
+            return WHAT_IT_TESTS[name]
+        if trades is not None and name in trades.index:
+            return trade_label(trades.loc[name].rename(name))
+        return name
+
+    lines = [
+        "| Portfolio | Above 97.5% | Kupiec p | Christoffersen p | Zone | Below 2.5% "
+        "| Kupiec p | Zone | Spread, realized / model |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in mo.itertuples():
+        lines.append(
+            f"| {r.portfolio}: {label(r.portfolio)} | {r.x_hi} | {_p(r.kupiec_p_hi)} "
+            f"| {_p(r.christoffersen_p_hi)} | {r.zone_hi} | {r.x_lo} | {_p(r.kupiec_p_lo)} "
+            f"| {r.zone_lo} | {r.z_std:.2f} |"
+        )
+    r0 = mo.iloc[0]
+    w = win[win["portfolio"] == win["portfolio"].iloc[0]].copy()
+    w["start"] = pd.to_datetime(w["start"])
+    bound = w[w["hw_a_at_bound"].astype(bool)]
+    free = w[~w["hw_a_at_bound"].astype(bool)]
+    hw = ""
+    if len(bound) and len(free):
+        dev = max(
+            (free["model_hist_vol_long"] - 1).abs().max(),
+            (free["model_hist_vol_short"] - 1).abs().max(),
+        )
+        hw = (
+            f"The fitted Hull-White mean reversion sits at its lower bound (a = 1e-4) in "
+            f"{len(bound)} of {len(w)} windows, every start date from "
+            f"{bound['start'].min():%B %Y} to {bound['start'].max():%B %Y}. In those windows "
+            f"the model's 10Y zero-rate vol is on average "
+            f"{_pct(bound['model_hist_vol_long'].mean(), 0)} of the historical one and its 2Y "
+            f"vol {_pct(bound['model_hist_vol_short'].mean(), 0)}; in the other {len(free)} "
+            f"windows both are within {_pct(dev, 0)} of the historical vol."
+        )
+    o = ov[(ov["tail"] == "hi") & (ov["frequency"] == "weekly")].set_index("portfolio")
+    om = ov[(ov["tail"] == "hi") & (ov["frequency"] == "monthly")].set_index("portfolio")
+    k = int(o["subsamples"].iloc[0]) if len(o) else 0
+    o_lines = [
+        f"| Portfolio | Monthly | Weekly, overlapping | Kupiec p (naive) | Christoffersen p "
+        f"| Lag-1 autocorrelation | {k} weekly subsamples without overlap: exceedances "
+        "| Kupiec p |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for name, r in o.iterrows():
+        m = om.loc[name]
+        o_lines.append(
+            f"| {name} | {int(m['x'])} of {int(m['n'])} | {int(r['x'])} of {int(r['n'])} "
+            f"| {_p(r['kupiec_p_naive'])} | {_p(r['christoffersen_p'])} "
+            f"| {r['lag1_autocorr']:.2f} | {int(r['sub_x_min'])} to {int(r['sub_x_max'])} of "
+            f"about {int(r['sub_n_min'])} | {_p(r['sub_kupiec_p_min'])} to "
+            f"{_p(r['sub_kupiec_p_max'])} |"
+        )
+    v = vs.iloc[0]
+    var_lines = [
+        "| Test days | Exceptions (expected) | Kupiec p | Christoffersen p | Zone "
+        "| Mean VaR 99% | Mean ES 97.5% | Std of daily P&L | Worst daily loss |",
+        "|---|---|---|---|---|---|---|---|---|",
+        f"| {int(v['n'])}, {str(v['first_day'])[:10]} to {str(v['last_day'])[:10]} "
+        f"| {int(v['exceptions'])} ({v['expected']:.1f}) | {_p(v['kupiec_p'])} "
+        f"| {_p(v['christoffersen_p'])} | {v['zone']} (amber from {int(v['amber_from'])}, red "
+        f"from {int(v['red_from'])}) | {_usd(v['mean_var'])} | {_usd(v['mean_es'])} "
+        f"| {_usd(v['realized_std'])} | {_usd(v['worst_loss'])} |",
+    ]
+    return (
+        "### Backtesting\n\n"
+        "**PFE backtest.** On every start date the model is recalibrated with data up to "
+        "that date only, the portfolio of `config/portfolio.yaml` is struck at market, and "
+        "the model's 1-month value distribution is compared with the value on the actual "
+        "market one month later. An exceedance is a realized value above the 97.5% quantile "
+        f"(the PFE); the lower 2.5% tail is counted too. {int(r0['n'])} monthly start dates "
+        f"from {str(r0['first_start'])[:7]} (windows do not overlap), expected "
+        f"{r0['expected']:.1f} per tail. Zones from the binomial traffic-light rule "
+        "(Basel 1996). The last column is the standard deviation of the realized change "
+        "measured in model standard deviations, over every window: above 1 the model's "
+        "spread is too narrow, below 1 too wide. Discussion: "
+        "[docs/notes/backtest.md](docs/notes/backtest.md).\n\n"
+        + "\n".join(lines)
+        + (f"\n\n{hw}" if hw else "")
+        + "\n\n**Overlapping windows.** Weekly start dates with the same 1-month horizon "
+        "give about four times as many windows, but neighbours share most of their market "
+        "move: the exceedances cluster, Christoffersen rejects independence, and the naive "
+        "Kupiec test (which assumes independence) overstates the information. Splitting the "
+        f"weekly windows into {k} interleaved subsamples gives valid tests without overlap; "
+        "their spread shows how much one sample of this size can vary.\n\n"
+        + "\n".join(o_lines)
+        + "\n\n**VaR backtest.** 1-day 99% VaR and 97.5% ES of the whole book (both netting "
+        "sets, struck at market each day) by historical simulation with full revaluation: "
+        "500 daily changes of zero rates, EUR/USD and SPY applied to the day's market. "
+        "Realized P&L revalues the same trades on the next day's market.\n\n" + "\n".join(var_lines)
+    )
+
+
+def _mon_value(r: pd.Series) -> str:
+    u, x = r["unit"], float(r["value"])
+    if u == "fraction":
+        return _pct(x, 2)
+    if u == "bp":
+        return f"{x:.1e}" if x < 0.01 else f"{x:.1f}"
+    if u == "seconds":
+        return f"{x:.0f} s"
+    if u == "count":
+        return f"{x:.0f}"
+    if u == "flag":
+        return "yes" if x else "no"
+    return f"{x:.2f}"
+
+
+def monitoring_section(d: dict[str, Any]) -> str | None:
+    """Phase 2, module 13: the monitoring report."""
+    m = d.get("monitoring")
+    if m is None:
+        return None
+    lines = ["| Area | Metric | Value | Green | Amber | Status |", "|---|---|---|---|---|---|"]
+    for _, r in m.iterrows():
+        st = r["status"] if r["status"] == "green" else f"**{r['status']}**"
+        lines.append(
+            f"| {r['area']} | {r['description']} | {_mon_value(r)} | {r['green']} "
+            f"| {r['amber']} | {st} |"
+        )
+    counts = m["status"].value_counts()
+    summary = ", ".join(f"{int(counts.get(s, 0))} {s}" for s in ("green", "amber", "red"))
+    return (
+        f"### Monitoring report\n\nAs of {m['asof'].iloc[0]}: {summary}. Thresholds are in "
+        "`config/base.yaml` (`monitoring`); the plan behind them is in MODEL_DOC.md section 7."
+        "\n\n" + "\n".join(lines)
+    )
+
+
 def validation_lines(d: dict[str, Any]) -> list[str]:
     mart, ln, po, pr = d["mart"], d["lognormal"], d["pooled"], d["products"]
     n = d["tests"]
@@ -606,6 +763,27 @@ def validation_lines(d: dict[str, Any]) -> list[str]:
             if d.get("stress_summary") is not None
             else []
         ),
+        *(
+            [
+                "- Backtests: Kupiec and Christoffersen statistics match the binomial "
+                "likelihood ratios; the traffic light reproduces the Basel 1996 table; "
+                "revaluation on a realized market equals the pathwise pricer on simulated "
+                "states to 1e-12; point-in-time calibration ignores later data and reproduces "
+                "the base calibration on the valuation date; with i.i.d. moves the historical "
+                "VaR is exceeded at the expected rate."
+            ]
+            if d.get("backtest_pfe_summary") is not None
+            else []
+        ),
+        *(
+            [
+                "- Monitoring: every metric is green on clean inputs, and each injected "
+                "fault (Monte Carlo error, a red backtest, a vol or correlation shift, data "
+                "errors, a stale feed) turns its own metric red and no other."
+            ]
+            if d.get("monitoring") is not None
+            else []
+        ),
     ]
 
 
@@ -619,7 +797,13 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
         f"{float(timings.loc[timings['stage'] == 'total', 'seconds'].iloc[0]):.0f} s for the "
         "full `run` (load, curve, models with the 20-seed pooled check, products, exposure "
         "with the convergence runs, CVA with two curve-shift runs, attribution, assumption "
-        "study, securities financing, SA-CCR, stress test with 18 re-simulations)"
+        "study, securities financing, SA-CCR, stress test with 18 re-simulations"
+        + (
+            ", PFE and VaR backtests with a point-in-time recalibration on every start date, "
+            "monitoring report)"
+            if "backtest" in set(timings["stage"])
+            else ")"
+        )
         if timings is not None
         else "not recorded"
     )
@@ -687,6 +871,8 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
         sft_section(d),
         saccr_section(d),
         stress_section(d),
+        backtest_section(d),
+        monitoring_section(d),
     ]
     phase2 = "\n\n".join(x for x in sections if x) or "Not started."
     body = f"""# Results

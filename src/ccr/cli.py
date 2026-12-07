@@ -15,6 +15,8 @@ Commands
     saccr   SA-CCR EAD per netting set against 1.4 x EEPE
     fetch-scenario  download the Fed stress scenario into the snapshot (needs internet)
     stress  Fed severely adverse scenario as instantaneous shocks
+    backtest  PFE and VaR backtests (needs the licensed data)
+    monitor  monitoring report with green, amber and red thresholds (needs the licensed data)
     run     everything that runs offline from the snapshot (load, curve, ...)
 """
 
@@ -45,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
         ("saccr", "SA-CCR EAD against 1.4 x EEPE from the simulation"),
         ("fetch-scenario", "download the Fed stress scenario files (needs internet)"),
         ("stress", "Fed severely adverse scenario as instantaneous shocks"),
+        ("backtest", "PFE and VaR backtests (needs the licensed data)"),
+        ("monitor", "monitoring report as of the valuation date (needs the licensed data)"),
         ("run", "run every offline stage from the snapshot"),
     ]:
         p = sub.add_parser(name, help=help_text)
@@ -115,6 +119,15 @@ def main(argv: list[str] | None = None) -> int:
         cols = ["scenario", "netting_set", "basis", "pv", "eepe", "peak_pfe_97_5", "cva", "pct_cva"]
         print(f"worst quarter: {run.worst_quarter}")
         print(run.summary[cols].to_string(index=False))
+    elif args.command == "backtest":
+        bt = pipeline.stage_backtest(cfg)
+        cols = ["frequency", "portfolio", "n", "expected", "x_hi", "kupiec_p_hi", "zone_hi"]
+        print(bt.pfe_summary[cols].to_string(index=False))
+        print(bt.var_summary.T.to_string(header=False))
+        pipeline.stage_monitoring(cfg, bt.history)
+    elif args.command == "monitor":
+        rep = pipeline.stage_monitoring(cfg)
+        print(rep[["metric", "value", "green", "amber", "status"]].to_string(index=False))
     elif args.command == "run":
         pipeline.stage_all(cfg)
     print(f"[{args.command}] done in {time.perf_counter() - t0:.1f}s")

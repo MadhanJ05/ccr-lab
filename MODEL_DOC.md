@@ -1,7 +1,7 @@
 # Model documentation: ccr-lab counterparty credit risk engine
 
-Version 1.5 (Phase 1, exposure attribution, assumption study, securities financing,
-SA-CCR benchmark, supervisory stress test), 2026-12-06. Valuation date of the base
+Version 1.6 (Phase 1, exposure attribution, assumption study, securities financing,
+SA-CCR benchmark, supervisory stress test, backtesting and monitoring), 2026-12-06. Valuation date of the base
 run: 2026-11-23.
 
 This document follows the structure that US supervisory guidance on model risk management
@@ -50,6 +50,7 @@ of netting and collateral can be read off directly.
 | Risk drivers and new-trade CVA | Euler contributions to EPE, EEPE and CVA; incremental CVA | Under a CSA with an MTA the split is a convention |
 | Stress testing | PV, EEPE, peak PFE and CVA under the Fed supervisory severely adverse scenario, split by factor | Instantaneous shocks to market levels; model parameters unchanged |
 | SFT haircut and margin analysis | SFT EPE and PFE against haircut, MPoR, collateral type and correlation; Basel comprehensive-approach E* | Exposure only, no SFT CVA |
+| Model performance evidence | PFE backtest (1 month, 97.5%), historical VaR and ES backtest, monitoring report | Hypothetical portfolio; see section 6.3 |
 
 **Not intended for.**
 
@@ -277,6 +278,25 @@ standard errors. Results are in section 5 and RESULTS.md.
   plus B). At that quarter, factors are added in the order rates, FX, equity, credit, and
   also applied alone.
 
+### 3.11 Backtesting and monitoring ([notes](docs/notes/backtest.md))
+
+- PFE backtest. On each month-end start date from January 2013, every parameter is
+  recalibrated with the 3 years of data up to that date (same code as the base
+  calibration), the portfolio of `config/portfolio.yaml` is struck at market, and the
+  model's 1-month value distribution (10,000 paths, one exact step) is compared with the
+  value of the same trades on the actual market one month later. Exceedances of the 97.5%
+  quantile (the PFE) and of the 2.5% quantile are counted for each netting set and each
+  trade; Kupiec, Christoffersen and the binomial traffic light are applied. A second run
+  with weekly start dates shows the effect of overlapping windows.
+- Revaluation on a realized market uses the pricers' formulas on a bootstrapped curve and
+  spot values; pricing parameters stay at the start date's values.
+- Historical VaR and ES. Each of the last 250 days, the whole book is struck at market
+  and revalued under the 500 preceding daily changes of zero rates (absolute, at the 11 CMT
+  maturities), EUR/USD and SPY (log returns), one day forward. VaR 99% and ES 97.5% are the
+  empirical quantile and tail mean; realized P&L revalues the trades on the next day's
+  market.
+- Monitoring report: 18 metrics with thresholds in config (section 7).
+
 ## 4. Data and data quality
 
 ### 4.1 Sources ([notes](docs/notes/data.md))
@@ -309,6 +329,10 @@ standard errors. Results are in section 5 and RESULTS.md.
   Jones index history, so they are kept out of git; their jump-off quarter is committed in
   `config/fed_jumpoff_2026.yaml` with the hashes of the files it came from (tested
   against them when present).
+- The backtests and the monitoring report read daily SPY prices, so they run only where
+  the licensed files are present. Their tables are committed and are not regenerated in
+  CI; the point-in-time calibration on the valuation date reproduces the committed market
+  parameters exactly (tested).
 - FRED carries only 3 years of ICE BofA history (from 2023-12-05). This is enough for the
   valuation-date spread, not for a long spread history.
 
@@ -367,6 +391,11 @@ the model was dropped or changed.
 | 25 | Stress as an instantaneous shock to market levels; vols, correlations and Hull-White parameters unchanged | No ageing of trades along the scenario; the VIX move (26 to 67) is not passed to exposure | Understates exposure in stress | Note; approach 2 (scenario-path drifts) and a stressed calibration are extensions |
 | 26 | Scenario changes measured from its 2025 Q4 jump-off and applied to 2026-11-23 levels | The stressed 3M yield is 0.77%, not the scenario's 0.1% | Either | Note |
 | 27 | Stress credit mapping: BBB spread change to a BBB name, proportional for others | B (single-A) goes to 387 bp; an additive rule would give 540 bp | Either | Note |
+| 28 | Hull-White mean reversion bounded at a >= 1e-4 | When zero-rate vol rises with maturity (2013 to early 2023) the fit sits at the bound with a flat vol: 10Y vol 87% of historical, 2Y 141% | Understates long-end rate exposure in low-rate regimes | Finding F14; negative a or a second factor would need a model change |
+| 29 | Backtest portfolio is hypothetical: the booked composition re-struck at market on each start date | Tests the risk factor models, not a seasoned book's moneyness | Not applicable | Note |
+| 30 | PFE backtest at a 1-month horizon only; collateral (MPoR) not backtested | No direct evidence for long horizons or the collateralized exposure | Unknown | Note; pooled long-horizon tests are an extension |
+| 31 | Backtests use the flat EUR rate of the valuation date and the start date's vols for revaluation | FX drift off by up to 0.25% of spot a month in 2014-2022; no vega P&L | Small | Note |
+| 32 | Historical VaR: equal weights over 500 days, no volatility scaling, no vol or spread scenarios | VaR reacts slowly to regime changes; currently held up by the April 2025 and November 2024 moves | Either | Note |
 
 ## 6. Validation
 
@@ -399,10 +428,12 @@ been performed.
 
 ### 6.2 Implementation testing
 
-257 tests, all passing (`make test`). They check properties, not only that the code runs.
+279 tests, all passing (`make test`). They check properties, not only that the code runs.
 CI runs lint and the full suite on Python 3.11 and 3.12 on every push, then reruns the
 pipeline from the snapshot and compares the published exposure, CVA, product,
 attribution, assumption-study, SFT, SA-CCR and stress tables (relative tolerance 1e-6).
+The backtest and monitoring tables need the licensed SPY history and are regenerated only
+where it is present; two backtest tests check them against it.
 
 | Area | Key checks | Base-run result |
 |---|---|---|
@@ -417,6 +448,7 @@ attribution, assumption-study, SFT, SA-CCR and stress tables (relative tolerance
 | Assumption study (7, plus 2 curve) | Hazard-held LGD scales CVA exactly; a curve shift moves PV by its DV01; re-struck trades are at market; MPoR raises collateralized CVA; paired standard errors; PCHIP reprices and removes the 20Y jump | All pass; a planted seed change caught |
 | SA-CCR (16) | BCBS 279 example 1 (EAD 569) and the rate part of example 5 (add-on 123) reproduced; SD, MF, MPOR floors, option delta, bucket edges, aggregation formulas, multiplier, both RC formulas and the margined cap by hand; hedging set add-on never above the trades alone (200 random books) | All pass |
 | Stress (12) | Scenario files parse to the published values; a renamed column, missing quarter, blank or out-of-range value, edited file and missing manifest entry are each refused; jump-off matches the Fed's historical files; curve shock interpolation; zero shock reproduces base exactly; parallel shock reprices; credit-only shock leaves exposure unchanged | All pass |
+| Backtesting and monitoring (22) | Kupiec and Christoffersen against the binomial likelihood ratios and by hand; Basel 1996 traffic-light table reproduced; empirical VaR and ES exact on a known sample; revaluation equals the pathwise pricer on simulated states (1e-12) and `price_t0` at t = 0; point-in-time calibration ignores later data; historical VaR exceeded at the expected rate under i.i.d. moves; each injected monitoring fault turns only its own metric red | All pass (two real-data tests skip without the licensed files) |
 | Securities financing (32) | Zero vol with 100%+ collateral gives zero exposure; zero vol with 98% gives the exact shortfall; coupon add-back removes coupon spikes; SPY vs cash EE matches a Black closed form; the note is a discounted martingale; EPE monotone in vol, MPoR, maturity, haircut and correlation; CRE22.46, 22.59 and 22.65 by hand | All pass; the zero-vol test found missing coupon interest (about $2,500 at 100% collateral), fixed |
 
 **Single-seed martingale results.** On the base seed, discounted FX shows a max abs z of
@@ -427,11 +459,38 @@ pooled check for that reason.
 
 ### 6.3 Outcomes analysis
 
-No outcomes evidence yet. The PFE backtest (monthly start dates, 1-month horizon, Kupiec
-test, traffic-light zone) and the historical VaR and ES backtest are Phase 2 items. Until
-they are done, the calibration has only in-sample support: the Hull-White vol curve fits
-the historical zero-rate vols at 2Y to 10Y with an RMSE of 1.6 bp, and misses outside that
-range as limitation 3 describes.
+**PFE backtest** (165 non-overlapping monthly windows, January 2013 to October 2026,
+97.5% quantile, expected 4.1 exceedances per tail; full table in RESULTS.md):
+
+| Portfolio | Above 97.5% | Kupiec p | Zone | Below 2.5% | Spread, realized / model |
+|---|---|---|---|---|---|
+| Netting set A | 4 | 0.950 | green | 3 | 0.90 |
+| Netting set B | 10 | 0.013 | amber | 2 | 1.05 |
+| Long swaps (A1, A2, B1) | 7 to 9 | 0.035 to 0.192 | green or amber | 5 to 9 | 1.13 to 1.16 |
+| FX forwards (A4, B2) | 2 to 3 | 0.24 to 0.56 | green | 1 to 2 | 0.87 to 0.90 |
+| SPY call (A5) | 4 | 0.950 | green | 4 | 0.88 |
+
+- Netting set A passes in both tails. Netting set B fails Kupiec at 5% (p = 0.013) and is
+  amber. The cause is the rates model in low-rate regimes (finding F14): long swaps
+  exceed in both tails and their realized spread is 1.13 to 1.16 model standard
+  deviations. B also holds a currency leg that the calibrated rates-FX correlation treats
+  as an offset; in January 2015 both legs gained together (+4.81mm against a 97.5%
+  quantile of 2.18mm).
+- The B result depends on the start-date phase: five interleaved weekly subsamples
+  without overlap give 4 to 6 exceedances of about 144 (expected 3.6), Kupiec p 0.24 to
+  0.84.
+- FX and equity are slightly conservative (spread below 1). Equity outcomes sit above the
+  model median on average (PIT mean 0.585): the risk-neutral drift leaves out the equity
+  risk premium (finding F15).
+- Overlapping weekly windows make exceedances cluster (lag-1 autocorrelation up to 0.66;
+  Christoffersen rejects independence everywhere), so only the non-overlapping monthly
+  windows are used for the formal tests.
+
+**VaR backtest** (whole book, 250 days to 2026-11-20): 1 exception against 2.5 expected,
+Kupiec p 0.278, Christoffersen p 0.928, green zone. Mean VaR 99% 690k and ES 97.5% 695k,
+against a daily P&L standard deviation of 241k. The exception (15 May 2026, loss 701k
+against VaR 675k) is a day when rates rose 9 to 13 bp, EUR/USD fell 0.4% and SPY 1.2%,
+all against the book.
 
 ### 6.4 Benchmarking
 
@@ -472,7 +531,7 @@ Done in v1:
 | F2 | A's exposure is low between about 1.2 and 2.5 years because the 5Y payer and 10Y receiver have nearly opposite DV01. One rate factor makes this offset exact in direction. | Limitation 2; documented |
 | F3 | Hull-White overstates short-tenor vol (93 bp vs 33 bp at 3M) | Limitation 3; monitored |
 | F4 | Forward spike at 19.5Y from the Treasury 20Y/30Y inversion and linear par interpolation | No effect on this book; PCHIP added and tested in the study |
-| F5 | No outcomes analysis yet | Phase 2 backtests |
+| F5 | No outcomes analysis yet | Closed in v1.6: PFE and VaR backtests (section 6.3) |
 | F6 | Under the CSA, per-trade attribution for the offsetting swaps A1 and A2 depends on the collateral split (A1 changes sign). The ranking does not. | Limitation 18; documented |
 | F7 | Euler shares are not removal effects: A2 has 109% of A's uncollateralized CVA, but unwinding it cuts CVA by 21% | Expected (CVA is convex in trade size); documented |
 | F8 | The curve regime moves CVA more than any modelling choice: on the 2021 curve (re-struck) A's uncollateralized CVA is +41% and B's -24%, from forward-curve drift and higher discount factors | Market state, not a choice; documented |
@@ -480,29 +539,36 @@ Done in v1:
 | F10 | The 2% haircut on the 10Y note covers more than 97.5% of weekly moves (peak PFE 97.5% is 0), while 102% cash against SPY leaves 18% of paths short at close-out | Haircut levels, not model error; documented |
 | F11 | SA-CCR has a cliff at the 5-year bucket edge: A1 ends 5.0027 years out and offsets the 10Y receiver in bucket 3. Two days shorter, A's EAD would be 21% higher (9.58mm against 7.91mm) | Feature of the standard; documented |
 | F12 | 86 of the 680 simulation times duplicate another time to within 1e-10 years: t - MPoR lands on an earlier weekly date and rounding to 10 decimals leaves the two apart. The extra steps have zero length, so results are unaffected, but the grid has 594 distinct dates, not 680 | Open: dedupe with a tolerance at the next recalibration (it changes the random stream, so all numbers move by Monte Carlo noise) |
+| F14 | One-factor Hull-White with a >= 0 cannot fit zero-rate vol that rises with maturity. In all 122 monthly backtest windows from January 2013 to February 2023 the fit sits at the bound (a = 1e-4) and the 10Y vol is 87% of historical (as low as 72%). Long swaps then exceed their 1-month PFE in both tails (realized spread 1.13 to 1.16 model standard deviations) and netting set B fails Kupiec at 5% (10 exceedances, p = 0.013), though not in the weekly subsamples (p 0.24 to 0.84). Since March 2023 the fit is within 3% at 2Y and 10Y | Open: monitored by the a-at-bound flag; remediation options (negative a, tenor-weighted fit, two-factor model) need a model change |
+| F15 | SPY outcomes sit above the model median on average (PIT mean 0.585, standardized mean +0.19 over 165 months): the risk-neutral drift r - q leaves out the equity risk premium. Tail counts are on target (4 and 4) | Expected for a risk-neutral-drift PFE model; documented |
 | F13 | Under the stress, A is 16mm out of the money to the bank, yet its collateralized EEPE nearly doubles (650k to 1.27mm) and peak PFE reaches 15.1mm. The bank's coupon payments and the FX settlement fall inside the MPoR while A holds collateral the bank posted against them. Mean EE at the 1Y settlement rises from 1.9mm to 10.1mm | Feature of the classical model with unsegregated VM (F1 under stress); documented |
 
 ## 7. Ongoing monitoring plan
 
-Phase 2 implements these checks in `src/ccr/monitoring/` with the thresholds held in
-config. The thresholds below are the proposal for v1. Amber requires a review and a note in
-the change log. Red stops use of the affected output until resolved.
+`src/ccr/monitoring/monitoring.py` produces the monitoring report
+(`reports/tables/monitoring.csv`, and the table in RESULTS.md) with these metrics and the
+thresholds in `config/base.yaml` (`monitoring`). Amber requires a review and a note in the
+change log. Red stops use of the affected output until resolved.
 
-| Metric | Frequency | Green | Amber | Red | Basis for the threshold |
-|---|---|---|---|---|---|
-| Curve repricing error, max over inputs | Each run | < 0.01 bp | 0.01 to 0.1 bp | > 0.1 bp | Spec tolerance 0.1 bp; base run 7e-12 bp |
-| Hull-White martingale test, max abs z | Each run | < 3 | 3 to 4 | > 4 | Base run 1.21 |
-| FX and SPY martingale test, pooled max abs z | Each run | < 3.5 | 3.5 to 4.5 | > 4.5 | Single seeds range 1.31 to 3.98, pooled 2.15 |
-| MC standard error, EPE and CVA, % of value | Each run | < 2% | 2% to 5% | > 5% | Base run: largest is 1.02% (A uncollateralized CVA) |
-| Data quality: errors on valuation inputs | Each run | 0 | n/a | >= 1 | An error drops the value |
-| Data quality: warnings on valuation inputs in the last 20 business days | Each run | 0 to 2 | 3 to 5 | > 5 | Base run 1 (6M bill, 2026-11-10) |
-| Hull-White vol fit RMSE, 2Y to 10Y | Monthly | < 5 bp | 5 to 10 bp | > 10 bp | Base run 1.6 bp |
-| Realized 3-month vol / calibrated vol (rates, FX, SPY) | Monthly | 0.75 to 1.33 | 0.5 to 0.75 or 1.33 to 2 | < 0.5 or > 2 | Regime change test |
-| Change in each correlation vs calibrated | Monthly | < 0.2 | 0.2 to 0.4 | > 0.4 | Rates/FX sign matters for FX forwards |
-| PFE backtest, Basel traffic light | Quarterly | Green zone | Yellow zone | Red zone | Phase 2 |
-| CI reproduce step | Each push | Pass | n/a | Fail | Tables must match the snapshot run |
-| Runtime of the base run | Each run | < 2 min | 2 to 5 min | > 5 min | Target 2 min; full run about 105 s |
+| Metric | Frequency | Green | Amber | Red | Basis | 2026-11-23 |
+|---|---|---|---|---|---|---|
+| MC standard error, EPE and CVA, % of value | Each run | <= 2% | <= 5% | > 5% | 2% of CVA is about a 3 bp spread move | 0.75%, 1.03% |
+| Curve repricing error, max over inputs | Each run | <= 0.01 bp | <= 0.1 bp | > 0.1 bp | Spec tolerance 0.1 bp | 7e-12 bp |
+| Hull-White martingale test, max abs z | Each run | <= 3 | <= 4 | > 4 | About 2,300 correlated pairs | 1.21 |
+| FX and SPY martingale test, pooled max abs z | Each run | <= 3.5 | <= 4.5 | > 4.5 | Single seeds range 1.31 to 3.98 | 2.15 |
+| Hull-White vol fit RMSE, 2Y to 10Y | Each calibration | <= 5 bp | <= 10 bp | > 10 bp | Fit quality where the book has its risk | 1.6 bp |
+| Hull-White mean reversion at a bound | Each calibration | no | yes | n/a | Finding F14 | no (a = 0.023) |
+| PFE backtest exceedances per netting set, monthly, 97.5% | Quarterly | binomial cdf < 95% | < 99.99% | >= 99.99% | Basel 1996 traffic light; 165 windows: green 0 to 7, red from 13 | A 4, **B 10 (amber)** |
+| VaR backtest exceptions, 250 days, 99% | Quarterly | 0 to 4 | 5 to 9 | 10+ | Basel 1996 | 1 |
+| Realized 3-month vol / calibrated vol (rates 2Y-10Y, EUR/USD, SPY) | Monthly | 0.75 to 1.33 | 0.5 to 2 | outside | Regime change; a 63-day vol has about 9% sampling error | 1.09, 0.79, 1.24 |
+| Largest change of a correlation, last 252 days against the calibration | Monthly | <= 0.2 | <= 0.4 | > 0.4 | Rates/FX sign drives FX forward exposure | 0.17 (rates-equity) |
+| Data quality: errors on valuation inputs | Each run | 0 | n/a | >= 1 | An error drops the value | 0 |
+| Data quality: warnings on valuation inputs, last 20 business days | Each run | 0 to 2 | 3 to 5 | > 5 | Base run 1 (6M bill, 2026-11-10) | 1 |
+| Stale feeds at snapshot time | Each run | 0 | 1 | > 1 | Publication lag limits in config | 0 |
+| Run time of the Phase 1 stages (load to CVA) | Each run | <= 120 s | <= 300 s | > 300 s | Target about 2 minutes | about 30 s |
+| CI reproduce step | Each push | Pass | n/a | Fail | Tables must match the snapshot run | Pass |
 
+Status on 2026-11-23: 17 green, 1 amber (netting set B's PFE backtest, finding F14).
 Recalibration is annual or when a red or repeated amber appears on a drift metric. Each
 recalibration writes a new market parameters file with its own provenance hashes, and the
 change is logged in section 8.
@@ -521,6 +587,7 @@ change is logged in section 8.
 | 1.2 | 2026-12-06 | Assumption study (interpolation, curve level, curve date, MPoR, LGD); PCHIP par interpolation option in the bootstrap | `0ac9ad5` |
 | 1.3 | 2026-12-06 | Securities financing netting sets (repo, securities lending) with the Basel comprehensive-approach benchmark and sensitivity sweeps | `a021297` |
 | 1.4 | 2026-12-06 | SA-CCR EAD (CRE52) for the derivatives netting sets, compared with 1.4 x EEPE by netting set, trade and asset class | `4e131f4` |
-| 1.5 | 2026-12-06 | Stress test with the Fed 2026 severely adverse scenario: data loader with hash checks, mapping to risk factors, every quarter as an instantaneous shock, factor split | this release |
+| 1.5 | 2026-12-06 | Stress test with the Fed 2026 severely adverse scenario: data loader with hash checks, mapping to risk factors, every quarter as an instantaneous shock, factor split | `c06a8e3` |
+| 1.6 | 2026-12-06 | PFE backtest with point-in-time recalibration (monthly and overlapping weekly windows), historical VaR and ES backtest, monitoring report with thresholds; calibration refactored into a shared `estimate` (committed parameters unchanged) | this release |
 
-Planned for Phase 2: PFE and VaR backtests, monitoring report, ML surrogate pricer.
+Planned for Phase 2: ML surrogate pricer.

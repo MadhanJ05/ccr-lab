@@ -212,3 +212,46 @@ stress:
   # only their jump-off quarter is committed (paths.fed_jumpoff)
   restricted_files: [historic_domestic, historic_international]
   restricted_note: "Fed scenario history with ICE BofA yields and Dow Jones index levels. Not in git; run `python -m ccr fetch-scenario`."
+
+backtest:
+  # PFE and VaR backtests (module 13). Both read daily SPY prices, which are licensed, so
+  # they run only where the licensed files are present (`make data`); their tables are
+  # committed. Every start date is recalibrated point in time (calibration block above).
+  pfe:
+    first_start: "2013-01-01"   # needs calibration.window_years of history before it
+    horizon_months: 1
+    quantile: 0.975             # the PFE level; the lower tail uses 1 - quantile
+    n_paths: 10000
+    frequencies: [monthly, weekly]   # monthly windows do not overlap; weekly ones do
+  var:
+    confidence: 0.99            # VaR level
+    es_confidence: 0.975        # ES level
+    window_days: 500            # historical scenarios: daily changes ending on the test day
+    test_days: 250              # backtest days, ending on the last date with a next day
+  traffic_light: {green_below: 0.95, red_from: 0.9999}   # binomial cdf bounds (Basel 1996)
+
+monitoring:
+  # Monitoring report (module 13), as of the valuation date; the plan is MODEL_DOC.md
+  # section 7. A `max` metric is green up to `green` and amber up to `amber`; a `band`
+  # metric is green inside the green range and amber inside the amber range; red otherwise.
+  # Backtest counts use the binomial traffic light (backtest.traffic_light).
+  recent_vol_days: 63          # about 3 months of daily changes
+  recent_corr_days: 252        # about 1 year: a 63-day correlation has a standard error near 0.13
+  dq_recent_bdays: 20
+  phase1_stages: [load, curve, models, products, exposure, cva]   # the runtime target's scope
+  thresholds:
+    mc_rel_se_epe:           {kind: max, green: 0.02, amber: 0.05}
+    mc_rel_se_cva:           {kind: max, green: 0.02, amber: 0.05}
+    curve_repricing_bp:      {kind: max, green: 0.01, amber: 0.1}   # 0.1 bp is the curve test tolerance
+    martingale_max_z:        {kind: max, green: 3.0, amber: 4.0}
+    martingale_pooled_max_z: {kind: max, green: 3.5, amber: 4.5}    # FX and SPY, pooled seeds
+    hw_fit_rmse_bp:          {kind: max, green: 5.0, amber: 10.0}   # 2Y-10Y vol fit
+    vol_ratio_rates:         {kind: band, green: [0.75, 1.33], amber: [0.5, 2.0]}
+    vol_ratio_fx:            {kind: band, green: [0.75, 1.33], amber: [0.5, 2.0]}
+    vol_ratio_equity:        {kind: band, green: [0.75, 1.33], amber: [0.5, 2.0]}
+    corr_drift:              {kind: max, green: 0.2, amber: 0.4}
+    hw_a_at_bound:           {kind: max, green: 0, amber: 1}        # at a bound: amber, review the fit
+    dq_errors:               {kind: max, green: 0, amber: 0}        # any error is red
+    dq_warnings_recent:      {kind: max, green: 2, amber: 5}
+    stale_feeds:             {kind: max, green: 0, amber: 1}
+    runtime_phase1_s:        {kind: max, green: 120, amber: 300}    # target: about 2 minutes

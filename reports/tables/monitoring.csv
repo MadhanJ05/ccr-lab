@@ -1,0 +1,19 @@
+asof,area,metric,description,value,unit,green,amber,status
+2026-11-23,Monte Carlo,mc_rel_se_epe,"largest Monte Carlo SE of EPE, relative to EPE",0.007535391401619343,fraction,<= 2%,<= 5%,green
+2026-11-23,Monte Carlo,mc_rel_se_cva,"largest Monte Carlo SE of CVA, relative to CVA",0.010252772542719571,fraction,<= 2%,<= 5%,green
+2026-11-23,Model checks,curve_repricing_bp,largest repricing error of the 11 Treasury inputs,7.424616477e-12,bp,<= 0.01,<= 0.1,green
+2026-11-23,Model checks,martingale_max_z,largest absolute z-score of the Hull-White martingale test,1.211982062,standard errors,<= 3,<= 4,green
+2026-11-23,Model checks,martingale_pooled_max_z,"largest absolute z-score of the FX and SPY martingale tests, pooled seeds",2.14704,standard errors,<= 3.5,<= 4.5,green
+2026-11-23,Model checks,hw_fit_rmse_bp,RMSE of the Hull-White vol fit at the fit tenors (2Y to 10Y),1.616846178189009,bp,<= 5,<= 10,green
+2026-11-23,Backtests,pfe_exceedances_A,"PFE 97.5% backtest, netting set A: exceedances in 165 monthly windows (expected 4.1)",4.0,count,<= 7,<= 12,green
+2026-11-23,Backtests,pfe_exceedances_B,"PFE 97.5% backtest, netting set B: exceedances in 165 monthly windows (expected 4.1)",10.0,count,<= 7,<= 12,amber
+2026-11-23,Backtests,var_exceptions,99% VaR backtest: exceptions in 250 days (expected 2.5),1.0,count,<= 4,<= 9,green
+2026-11-23,Parameter drift,vol_ratio_rates,"realized zero-rate vol (2Y-10Y, last 63 days) over the Hull-White model vol",1.0949988370680426,ratio,0.75 to 1.33,0.5 to 2,green
+2026-11-23,Parameter drift,vol_ratio_fx,realized EUR/USD vol (last 63 days) over the calibrated vol,0.7949657431653867,ratio,0.75 to 1.33,0.5 to 2,green
+2026-11-23,Parameter drift,vol_ratio_equity,realized SPY vol (last 63 days) over the calibrated vol,1.2387409555857418,ratio,0.75 to 1.33,0.5 to 2,green
+2026-11-23,Parameter drift,corr_drift,"largest change of a correlation (last 252 days against the calibration): rates-equity, +0.09 to -0.08",0.16536693042145134,correlation,<= 0.2,<= 0.4,green
+2026-11-23,Parameter drift,hw_a_at_bound,Hull-White mean reversion at a bound of its fit (1 = yes),0.0,flag,<= 0,<= 1,green
+2026-11-23,Data quality,dq_errors,error exceptions on valuation inputs in the snapshot,0.0,count,<= 0,<= 0,green
+2026-11-23,Data quality,dq_warnings_recent,warnings on valuation inputs in the last 20 business days,1.0,count,<= 2,<= 5,green
+2026-11-23,Data quality,stale_feeds,valuation inputs older than their publication lag limit at snapshot time,0.0,count,<= 0,<= 1,green
+2026-11-23,Operations,runtime_phase1_s,"run time of the Phase 1 stages (load to CVA, 10,000 paths)",29.35854770799051,seconds,<= 120,<= 300,green

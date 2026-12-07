@@ -33,10 +33,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 from scipy.optimize import least_squares
 
 from ccr.curves.bootstrap import bootstrap_treasury
@@ -45,6 +47,14 @@ from ccr.models.params import MarketParams, Param
 from ccr.models.scenario import check_correlation
 
 log = logging.getLogger(__name__)
+
+
+A_BOUNDS = (1e-4, 3.0)  # range of the mean reversion fit (1/year)
+
+
+def a_at_bound(a: float) -> bool:
+    """True when a fitted mean reversion sits at (within 1% of) a bound of its range."""
+    return a <= 1.01 * A_BOUNDS[0] or a >= 0.99 * A_BOUNDS[1]
 
 
 def hw_model_vol(a: float, sigma: float, tau: np.ndarray) -> np.ndarray:
@@ -84,9 +94,11 @@ def fit_hull_white(
     def resid(p: np.ndarray) -> np.ndarray:
         return hw_model_vol(p[0], p[1], tau) - target
 
-    res = least_squares(resid, x0=[0.05, float(target.mean())], bounds=([1e-4, 1e-6], [3.0, 1.0]))
+    res = least_squares(
+        resid, x0=[0.05, float(target.mean())], bounds=([A_BOUNDS[0], 1e-6], [A_BOUNDS[1], 1.0])
+    )
     a, sigma = float(res.x[0]), float(res.x[1])
-    if a <= 1.01e-4 or a >= 2.99:
+    if a_at_bound(a):
         log.warning("Hull-White a=%.4g is at a bound of the fit; check the fit tenors", a)
     cols = np.asarray(zero_changes.columns, dtype=float)
     table = pd.DataFrame(
@@ -123,6 +135,73 @@ def trailing_dividend_yield(
     return float((np.log(r1["a"] / r0["a"]) - np.log(r1["c"] / r0["c"])) / span)
 
 
+@dataclass(frozen=True)
+class Estimates:
+    """Model parameters estimated from one calibration window, without provenance.
+
+    ``calibrate`` wraps these with sources and hashes for the valuation date; the backtests
+    call ``estimate`` directly to recalibrate point in time on every start date.
+    """
+
+    a: float  # Hull-White mean reversion, 1/year
+    sigma: float  # Hull-White short-rate vol, decimal per sqrt(year)
+    fx_vol: float  # EUR/USD, decimal per sqrt(year)
+    equity_vol: float  # SPY (dividend adjusted), decimal per sqrt(year)
+    dividend_yield: float  # continuous, per year
+    corr: NDArray[np.float64]  # (rates, fx, equity)
+    n_corr: int  # common dates behind the correlation
+    fit: pd.DataFrame  # historical vs model zero-rate vol by tenor
+
+
+def estimate(
+    zeros: pd.DataFrame,
+    fx: pd.Series,
+    equity_adj: pd.Series,
+    close: pd.Series,
+    adj_close: pd.Series,
+    end: pd.Timestamp,
+    ccfg: dict[str, Any],
+) -> Estimates:
+    """Estimate every model parameter from one window of daily data.
+
+    ``zeros``: zero rates (continuous decimals) on every CMT date of the window, one column
+    per tenor in years, covering at least ``hw_report_tenors``, ``hw_fit_tenors`` and
+    ``rate_proxy_tenor``. ``fx`` and ``equity_adj``: EUR/USD and dividend-adjusted SPY
+    over the window (NaN allowed). ``close`` and ``adj_close``: SPY history up to ``end``
+    for the trailing dividend yield. ``ccfg`` is the ``calibration`` block of the config.
+    """
+    ppy = float(ccfg["periods_per_year"])
+    report_tenors = [float(t) for t in ccfg["hw_report_tenors"]]
+    fit_tenors = [float(t) for t in ccfg["hw_fit_tenors"]]
+    proxy = float(ccfg["rate_proxy_tenor"])
+    a, sigma, fit = fit_hull_white(zeros.diff().dropna()[report_tenors], fit_tenors, ppy)
+    q = trailing_dividend_yield(close, adj_close, end, float(ccfg["dividend_window_years"]))
+    lv = pd.concat(
+        [zeros[proxy].rename("rates"), fx.rename("fx"), equity_adj.rename("equity")],
+        axis=1,
+        sort=True,
+    ).dropna()
+    ch = pd.DataFrame(
+        {
+            "rates": lv["rates"].diff(),
+            "fx": np.log(lv["fx"]).diff(),
+            "equity": np.log(lv["equity"]).diff(),
+        }
+    ).dropna()
+    corr = ch.corr().to_numpy()
+    check_correlation(corr)
+    return Estimates(
+        a=a,
+        sigma=sigma,
+        fx_vol=annualized_vol(fx, ppy),
+        equity_vol=annualized_vol(equity_adj, ppy),
+        dividend_yield=q,
+        corr=corr,
+        n_corr=len(ch),
+        fit=fit,
+    )
+
+
 def calibrate(
     cfg: dict[str, Any],
     md: MarketData,
@@ -155,7 +234,11 @@ def calibrate(
     proxy = float(ccfg["rate_proxy_tenor"])
     tenors = sorted(set(report_tenors) | set(fit_tenors) | {proxy})
     zeros = daily_zero_rates(md, start, vd, tenors)
-    a, sigma, fit = fit_hull_white(zeros.diff().dropna()[report_tenors], fit_tenors, ppy)
+    fx_hist = md.history(["DEXUSEU"], start, vd)["DEXUSEU"]
+    eq_hist = md.history(["SPY_ADJ"], start, vd)["SPY_ADJ"]
+    both = md.history(["SPY", "SPY_ADJ"], None, vd)
+    est = estimate(zeros, fx_hist, eq_hist, both["SPY"], both["SPY_ADJ"], vd, ccfg)
+    a, sigma, fit = est.a, est.sigma, est.fit
     cmt = list(CMT_SERIES.values())
     hw_method = (
         f"least squares fit of sigma*B(tau)/tau to the annualized vol of daily zero-rate changes "
@@ -220,10 +303,8 @@ def calibrate(
     )
 
     # vols and dividend yield
-    fx_hist = md.history(["DEXUSEU"], start, vd)["DEXUSEU"]
-    eq_hist = md.history(["SPY_ADJ"], start, vd)["SPY_ADJ"]
     params["fx_vol"] = Param(
-        annualized_vol(fx_hist, ppy),
+        est.fx_vol,
         "decimal per sqrt(year)",
         "EUR/USD volatility",
         desc("DEXUSEU"),
@@ -232,7 +313,7 @@ def calibrate(
         raw("DEXUSEU"),
     )
     params["equity_vol"] = Param(
-        annualized_vol(eq_hist, ppy),
+        est.equity_vol,
         "decimal per sqrt(year)",
         "SPY volatility",
         desc("SPY_ADJ"),
@@ -241,9 +322,8 @@ def calibrate(
         raw("SPY_ADJ"),
     )
     dy_years = float(ccfg["dividend_window_years"])
-    both = md.history(["SPY", "SPY_ADJ"], None, vd)
     params["equity_dividend_yield"] = Param(
-        trailing_dividend_yield(both["SPY"], both["SPY_ADJ"], vd, dy_years),
+        est.dividend_yield,
         "decimal per year (continuous)",
         "SPY dividend yield",
         f"{desc('SPY')} and {desc('SPY_ADJ')}",
@@ -253,27 +333,10 @@ def calibrate(
     )
 
     # correlation of daily shocks on common dates
-    lv = pd.concat(
-        [
-            zeros[proxy].rename("rates"),
-            md.history(["DEXUSEU"], start, vd)["DEXUSEU"].rename("fx"),
-            eq_hist.rename("equity"),
-        ],
-        axis=1,
-        sort=True,
-    ).dropna()
-    ch = pd.DataFrame(
-        {
-            "rates": lv["rates"].diff(),
-            "fx": np.log(lv["fx"]).diff(),
-            "equity": np.log(lv["equity"]).diff(),
-        }
-    ).dropna()
-    corr = ch.corr().to_numpy()
-    check_correlation(corr)
+    corr = est.corr
     corr_meta = {
         "method": (
-            f"Pearson correlation of daily changes on {len(ch)} common dates ({window}): "
+            f"Pearson correlation of daily changes on {est.n_corr} common dates ({window}): "
             f"{proxy:g}Y zero rate change (rate factor proxy), EUR/USD log return, "
             "SPY adjusted log return"
         ),

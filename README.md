@@ -6,14 +6,16 @@ jointly, and prices a portfolio of swaps, FX forwards and equity options on ever
 From those paths it computes EE, PFE, EPE and EEPE per netting set, with netting and a
 variation margin CSA, and unilateral CVA from market credit spreads. It also measures
 repo and securities lending exposure against haircuts and the Basel comprehensive
-approach, benchmarks its EEPE against the Basel standardised EAD (SA-CCR), and stresses the
-book under the Fed's supervisory severely adverse scenario. Market data is real
+approach, benchmarks its EEPE against the Basel standardised EAD (SA-CCR), stresses the
+book under the Fed's supervisory severely adverse scenario, backtests its PFE and VaR
+against 14 years of market history, and reports monitoring metrics against thresholds.
+Market data is real
 (FRED, Yahoo Finance) and frozen in a snapshot, trades are synthetic, and `make all`
 regenerates every number and figure below.
 
 **Status:** Phase 1 (core engine) complete. Phase 2 in progress: exposure attribution,
-the assumption study, securities financing, the SA-CCR benchmark and the stress test done;
-backtesting, monitoring and the ML surrogate next.
+the assumption study, securities financing, the SA-CCR benchmark, the stress test,
+backtesting and monitoring done; the ML surrogate next.
 
 ![Exposure profiles](reports/figures/exposure_profiles.png)
 
@@ -93,6 +95,17 @@ What stands out:
 
 ![Stress test](reports/figures/stress.png)
 
+- Backtesting: on 165 month-end dates since 2013 the model is recalibrated with data up to
+  that date and its 1-month value distribution is compared with what the market did.
+  Netting set A has 4 exceedances of its 97.5% PFE against 4.1 expected (green). B has 10
+  (Kupiec p = 0.013, amber). From 2013 to early 2023 short rates sat near zero, the
+  one-factor fit put the mean reversion at its bound, and long rates got 13% too little
+  vol, which the long swaps show in both tails. Overlapping weekly windows show why the
+  formal tests use non-overlapping ones. The book's 1-day 99% VaR has 1 exception in 250
+  days (green). The monitoring report is 17 green, 1 amber.
+
+![Backtests](reports/figures/backtest.png)
+
 ## Methodology
 
 | Step | Method | Notes |
@@ -107,6 +120,8 @@ What stands out:
 | Assumptions | PV, EEPE, peak PFE and CVA under other curve interpolations, curve levels and dates, MPoRs and LGDs, one change at a time on common random numbers | [assumptions](docs/notes/assumptions.md) |
 | Securities financing | Repo and securities lending with daily remargining and a 5-day MPoR, Treasury collateral repriced on the paths, Basel comprehensive approach (CRE22) benchmark, haircut, volatility, correlation and MPoR sweeps | [sft](docs/notes/sft.md) |
 | Stress test | Fed 2026 supervisory severely adverse scenario: Treasury yields to the curve, BBB spread to hazard rates, equity index to SPY, USD per euro to EUR/USD; every quarter as an instantaneous shock on common random numbers; factor split | [stress](docs/notes/stress.md) |
+| Backtesting | PFE backtest with point-in-time recalibration on every start date, the book struck at market and revalued on the actual market a month later; Kupiec, Christoffersen, Basel traffic light; overlapping-window analysis; historical VaR and ES with full revaluation | [backtest](docs/notes/backtest.md) |
+| Monitoring | 18 metrics (Monte Carlo error, model checks, backtest zones, vol and correlation drift, data quality, run time), each green, amber or red against thresholds in config | [backtest](docs/notes/backtest.md#monitoring) |
 | SA-CCR | Basel CRE52 EAD (RC, multiplier, rate buckets, FX and equity add-ons, margined maturity factor and cap) against 1.4 x EEPE by netting set, trade and asset class; BCBS 279 worked examples reproduced | [saccr](docs/notes/saccr.md) |
 
 Model documentation in the structure of SR 11-7 (purpose, methodology, data,
@@ -115,7 +130,7 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 ## Validation
 
 <!-- validation:start -->
-- 257 tests: 257 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
+- 279 tests: 279 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
 - Curve: the 11 Treasury inputs reprice to within 7.4e-12 bp.
 - Hull-White martingale test: E[D(0,t) P(t,T)] = P(0,T) within 1.21 standard errors over 2,291 (t, T) pairs.
 - Discounted FX and SPY are martingales: max |z| 2.58 and 2.14 over 679 dates; 2.15 and 1.92 pooled over 20 more seeds (200,000 paths).
@@ -127,6 +142,8 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 - Securities financing: zero volatility with full collateral gives zero exposure (to 1e-12 of notional, coupons inside the MPoR included); SPY lent against cash matches a Black closed form; EPE rises with volatility, MPoR and collateral maturity and falls with collateral level and lent-collateral correlation; Basel E* checked by hand against CRE22.46 and CRE22.65.
 - SA-CCR: reproduces the EAD of Basel worked example 1 (BCBS 279) and the interest rate add-on of example 5; each component (supervisory duration, maturity factors, option delta, bucket and hedging set aggregation, multiplier, margined replacement cost, the cap at the unmargined EAD) is checked by hand.
 - Stress: the scenario files parse to the published values and each fault type is caught; a quarter equal to the jump-off reproduces the base run exactly; a credit-only shock leaves exposure unchanged and raises CVA; a parallel curve shock moves every par yield by the shock and still reprices.
+- Backtests: Kupiec and Christoffersen statistics match the binomial likelihood ratios; the traffic light reproduces the Basel 1996 table; revaluation on a realized market equals the pathwise pricer on simulated states to 1e-12; point-in-time calibration ignores later data and reproduces the base calibration on the valuation date; with i.i.d. moves the historical VaR is exceeded at the expected rate.
+- Monitoring: every metric is green on clean inputs, and each injected fault (Monte Carlo error, a red backtest, a vol or correlation shift, data errors, a stale feed) turns its own metric red and no other.
 <!-- validation:end -->
 
 Every module's tests prove a property (repricing, martingales, closed forms, limiting
@@ -144,8 +161,10 @@ make all       # lint, tests, every stage from the snapshot, RESULTS.md and this
 
 `make all` needs no internet and no licensed data: it runs from the committed snapshot and
 the committed market parameters file. `make data` downloads the licensed series (below),
-after which `make calibrate` regenerates the parameters file byte for byte. The full run
-takes under two minutes on a laptop.
+after which `make calibrate` regenerates the parameters file byte for byte. The backtests
+and the monitoring report read daily SPY prices, so `make all` runs them only when the
+licensed files are present and otherwise keeps their committed tables. The full run takes
+about two minutes on a laptop, the Phase 1 stages about 30 seconds.
 
 ## Limitations
 
@@ -153,6 +172,9 @@ takes under two minutes on a laptop.
   SOFR-based and OIS-discounted; free SOFR swap quotes are not available.
 - **One rate factor.** Rate moves are perfectly correlated along the curve, so payer and
   receiver swaps offset perfectly in direction. That overstates netting between swaps.
+  With the mean reversion bounded at zero the model also cannot fit vol that rises with
+  maturity, as it did from 2013 to early 2023; the PFE backtest finds the long swaps'
+  realized 1-month moves 13% to 16% wider than the model's.
 - **Historical calibration.** Vols and correlations are real-world (standard for PFE). A
   market CVA would use swaption and option implied vols.
 - **Credit spreads.** ICE BofA rating-index OAS stands in for the counterparties' CDS
@@ -165,6 +187,9 @@ takes under two minutes on a laptop.
   and no CVA deduction, so it is not a full internal-model EAD.
 - **Stress test.** Instantaneous shocks to market levels only: vols and correlations stay
   at their calibrated values, and trades do not age along the scenario.
+- **Backtests.** A hypothetical portfolio (the book re-struck each month), a 1-month
+  horizon only, no backtest of the collateral model, and no vol re-marking. 250 days of
+  VaR backtest has little power.
 - **CVA.** Unilateral, no wrong-way risk, fixed LGD.
 - **Portfolio.** Synthetic, all trades new and at market on the valuation date, no
   business-day adjustment.
@@ -186,8 +211,9 @@ paths. Three sources are kept out of git:
 hashes, so a local copy can be checked against the one used for the published results.
 Only derived values (the two spreads on the valuation date, SPY spot, vols, correlations)
 are committed, in [config/market_params_2026-11-23.yaml](config/market_params_2026-11-23.yaml).
-No spread or price history is in git. Without the licensed files every stage still runs;
-the three tests that recompute values from them are skipped.
+No spread or price history is in git. Without the licensed files every stage except the
+backtests and the monitoring report still runs, and the five tests that recompute values
+from the licensed files are skipped.
 
 The MIT license in `LICENSE` covers the code. The data belongs to its sources and is used
 under their own terms.
@@ -200,6 +226,7 @@ data/snapshot/ frozen market data with a hashed manifest
 sql/           report queries run against DuckDB
 src/ccr/       data/ curves/ models/ products/ exposure/ collateral/ (CSA, SFTs) cva/ attribution/
                saccr/ (CRE52 and the product mapping) stress/ (Fed scenario mapping and runs)
+               backtest/ (PFE and VaR backtests) monitoring/ (monitoring report)
                pipeline.py (stages), assumptions.py (study), report.py (RESULTS.md),
                plots.py, cli.py
 tests/         pytest suite

@@ -116,3 +116,12 @@ def read_clean(db_path: Path) -> pd.DataFrame:
         return con.execute("SELECT series_id, date, value FROM clean_market").df()
     finally:
         con.close()
+
+
+def read_exceptions(db_path: Path) -> pd.DataFrame:
+    """Read ``dq_exceptions`` from DuckDB."""
+    con = connect(db_path, read_only=True)
+    try:
+        return con.execute("SELECT * FROM dq_exceptions").df()
+    finally:
+        con.close()

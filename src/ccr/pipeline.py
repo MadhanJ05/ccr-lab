@@ -1,5 +1,5 @@
 """Run stages: fetch, load (with data quality), curve, calibrate, models, products, exposure,
-cva, attribution, assumptions, sft, saccr, stress.
+cva, attribution, assumptions, sft, saccr, stress, backtest, monitoring.
 
 Each stage reads the config, writes its outputs under ``reports/`` and returns its main
 result so tests and notebooks can use it directly.
@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,9 @@ import pandas as pd
 
 from ccr import plots
 from ccr.attribution.euler import EulerAllocator, attribute, incremental_cva
+from ccr.backtest import pfe as bt_pfe
+from ccr.backtest import var as bt_var
+from ccr.backtest.history import History
 from ccr.collateral.csa import CSA, NO_CSA, load_csas, lookback_times
 from ccr.config import resolve_path
 from ccr.curves.bootstrap import BootstrapResult, bootstrap_treasury
@@ -46,6 +49,7 @@ from ccr.models.checks import (
 from ccr.models.hull_white import HullWhite
 from ccr.models.params import MarketParams, model_inputs
 from ccr.models.scenario import Scenarios, simulate, time_grid
+from ccr.monitoring import monitoring as mon
 from ccr.products.base import Market, mc_price_t0, value_process_check
 from ccr.products.portfolio import (
     Portfolio,
@@ -1106,6 +1110,138 @@ def stage_stress(
     return run
 
 
+@dataclass
+class BacktestRun:
+    history: History
+    windows: pd.DataFrame  # one row per (frequency, window, portfolio)
+    pfe_summary: pd.DataFrame
+    overlap: pd.DataFrame
+    var_days: pd.DataFrame
+    var_summary: pd.DataFrame
+
+
+def require_licensed(cfg: dict[str, Any], what: str) -> None:
+    missing = missing_restricted_files(resolve_path(cfg, "snapshot"))
+    if missing:
+        raise RuntimeError(f"{what} needs the licensed files {missing}; run `make data`")
+
+
+def stage_backtest(cfg: dict[str, Any], md: MarketData | None = None) -> BacktestRun:
+    """PFE backtest (monthly and weekly start dates) and historical VaR/ES backtest.
+
+    Needs the licensed SPY prices; recalibrates point in time on every start date.
+    """
+    require_licensed(cfg, "the backtest")
+    md = md or market_data(cfg)
+    h = History.build(md, cfg)
+    path = resolve_path(cfg, "portfolio")
+    b = cfg["backtest"]
+    q = float(b["pfe"]["quantile"])
+    cal_log = logging.getLogger("ccr.models.calibration")
+    level = cal_log.level
+    cal_log.setLevel(logging.ERROR)  # the bound warning is a column of the windows table
+    try:
+        windows = pd.concat(
+            [bt_pfe.run_backtest(h, cfg, path, f) for f in b["pfe"]["frequencies"]],
+            ignore_index=True,
+        )
+        var_days = bt_var.run_var_backtest(h, cfg, path)
+    finally:
+        cal_log.setLevel(level)
+    run = BacktestRun(
+        history=h,
+        windows=windows,
+        pfe_summary=bt_pfe.summarize(windows, q, b["traffic_light"]),
+        overlap=bt_pfe.overlap_analysis(windows, q),
+        var_days=var_days,
+        var_summary=bt_var.summarize_var(var_days, cfg),
+    )
+    out = reports_dir(cfg, "tables")
+    # monthly windows only: the weekly ones (about 6,500 rows) stay in DuckDB
+    monthly = run.windows[run.windows["frequency"] == "monthly"]
+    monthly.to_csv(out / "backtest_pfe_windows.csv", index=False, float_format="%.10g")
+    run.pfe_summary.to_csv(out / "backtest_pfe_summary.csv", index=False)
+    run.overlap.to_csv(out / "backtest_pfe_overlap.csv", index=False)
+    run.var_days.to_csv(out / "backtest_var_days.csv", index=False, float_format="%.10g")
+    run.var_summary.to_csv(out / "backtest_var_summary.csv", index=False)
+    con = store.connect(resolve_path(cfg, "duckdb"))
+    try:
+        store.write_table(con, "backtest_pfe_windows", run.windows)
+        store.write_table(con, "backtest_pfe_summary", run.pfe_summary)
+        store.write_table(con, "backtest_var_days", run.var_days)
+    finally:
+        con.close()
+    plots.plot_backtest(
+        windows,
+        run.pfe_summary,
+        run.overlap,
+        var_days,
+        reports_dir(cfg, "figures") / "backtest.png",
+    )
+    mo = run.pfe_summary[run.pfe_summary["frequency"] == "monthly"]
+    for r in mo[mo["kind"] == "netting set"].itertuples():
+        log.info(
+            "PFE backtest %s: %d exceedances in %d windows (expected %.1f), Kupiec p %.3f, %s",
+            r.portfolio,
+            r.x_hi,
+            r.n,
+            r.expected,
+            r.kupiec_p_hi,
+            r.zone_hi,
+        )
+    v = run.var_summary.iloc[0]
+    log.info(
+        "VaR backtest: %d exceptions in %d days (expected %.1f), Kupiec p %.3f, %s",
+        v["exceptions"],
+        v["n"],
+        v["expected"],
+        v["kupiec_p"],
+        v["zone"],
+    )
+    return run
+
+
+def stage_monitoring(
+    cfg: dict[str, Any], history: History | None = None, phase1_seconds: float | None = None
+) -> pd.DataFrame:
+    """Monitoring report as of the valuation date (reads the tables of the last run).
+
+    ``phase1_seconds``: run time of the Phase 1 stages; read from ``run_timings.csv`` when
+    not given.
+    """
+    require_licensed(cfg, "the monitoring report")
+    md = market_data(cfg)
+    vd = valuation_date(cfg, md)
+    h = history or History.build(md, cfg)
+    mp = load_market_params(cfg, vd)
+    t = reports_dir(cfg, "tables")
+    tables = {
+        name: pd.read_csv(t / f"{name}.csv")
+        for name in (
+            "exposure_summary",
+            "cva",
+            "curve_repricing",
+            "martingale_test",
+            "fx_equity_martingale_pooled",
+            "backtest_pfe_summary",
+            "backtest_var_summary",
+        )
+    }
+    drift = mon.parameter_drift(h, mp, vd, cfg)
+    dq = mon.dq_counts(store.read_exceptions(resolve_path(cfg, "duckdb")), vd, cfg)
+    if phase1_seconds is None and (t / "run_timings.csv").exists():
+        tm = pd.read_csv(t / "run_timings.csv")
+        phase1_seconds = float(
+            tm.loc[tm["stage"].isin(cfg["monitoring"]["phase1_stages"]), "seconds"].sum()
+        )
+    rep = mon.monitoring_report(cfg, tables, drift, dq, phase1_seconds)
+    rep.insert(0, "asof", f"{vd:%Y-%m-%d}")
+    rep.to_csv(t / "monitoring.csv", index=False)
+    counts = rep["status"].value_counts().to_dict()
+    log.info("monitoring: overall %s, %s", mon.overall(rep), counts)
+    return rep
+
+
 def stage_all(cfg: dict[str, Any]) -> None:
     """Every offline stage, in order, then RESULTS.md and the README blocks."""
     from ccr import report
@@ -1141,6 +1277,19 @@ def stage_all(cfg: dict[str, Any]) -> None:
     lap("saccr")
     stage_stress(cfg, res, sc, prod)
     lap("stress")
+    missing = missing_restricted_files(resolve_path(cfg, "snapshot"))
+    if missing:
+        log.warning(
+            "backtest and monitoring skipped: they need the licensed files %s; the committed "
+            "tables are used in the report",
+            missing,
+        )
+    else:
+        bt = stage_backtest(cfg)
+        lap("backtest")
+        phase1 = sum(sec for st, sec in times if st in cfg["monitoring"]["phase1_stages"])
+        stage_monitoring(cfg, bt.history, phase1)
+        lap("monitoring")
     times.append(("total", time.perf_counter() - t_start))
     pd.DataFrame(times, columns=["stage", "seconds"]).to_csv(
         reports_dir(cfg, "tables") / "run_timings.csv", index=False, float_format="%.1f"
