@@ -1,0 +1,4 @@
+netting_set,basis,maturity,epe,epe_se,eepe,peak_ee,peak_pfe_97_5,t_peak_pfe_97_5,peak_pfe_95,netting_benefit,collateral_reduction_epe,collateral_reduction_eepe,collateral_reduction_peak_pfe
+A,uncollateralized,10.0082,920785,6938.48,1.35947e+06,1.59359e+06,8.47893e+06,5.48493,7.07861e+06,0.71875,0,0,0
+A,collateralized,10.0082,301737,652.348,650259,1.97149e+06,7.09991e+06,1.03562,6.22939e+06,0.71875,0.672305,0.521681,0.16264
+B,uncollateralized,7.00548,1.33037e+06,9290.87,1.44189e+06,2.2812e+06,1.04736e+07,1.95616,8.83092e+06,0.234999,0,0,0

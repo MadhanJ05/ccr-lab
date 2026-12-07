@@ -1,0 +1,8 @@
+netting_set,trade_id,type,standalone_epe,share_of_standalone,rank
+A,A2,irs,992223,0.303071,1
+A,A4,fx_forward,841860,0.257143,2
+A,A1,irs,776034,0.237037,3
+A,A5,equity_call,509504,0.155626,4
+A,A3,irs,154278,0.0471235,5
+B,B1,irs,1.26464e+06,0.727201,1
+B,B2,fx_forward,474409,0.272799,2

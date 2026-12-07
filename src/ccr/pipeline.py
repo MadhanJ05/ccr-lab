@@ -1,4 +1,4 @@
-"""Run stages: fetch, load (with data quality), curve, calibrate, models, products.
+"""Run stages: fetch, load (with data quality), curve, calibrate, models, products, exposure.
 
 Each stage reads the config, writes its outputs under ``reports/`` and returns its main
 result so tests and notebooks can use it directly.
@@ -7,6 +7,7 @@ result so tests and notebooks can use it directly.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from ccr import plots
+from ccr.collateral.csa import CSA, NO_CSA, load_csas, lookback_times
 from ccr.config import resolve_path
 from ccr.curves.bootstrap import BootstrapResult, bootstrap_treasury
 from ccr.curves.risk import cashflow_dv01, cashflow_pv, dv01, key_rate_dv01, par_swap_rate
@@ -22,13 +24,24 @@ from ccr.data.fetch import fetch_all
 from ccr.data.market import MarketData
 from ccr.data.snapshot import missing_restricted_files, read_manifest, write_snapshot
 from ccr.dates import add_months, year_fraction
+from ccr.exposure.engine import (
+    ExposureProfile,
+    build_profile,
+    exposure_paths,
+    netting_benefit,
+    netting_set_value,
+)
 from ccr.models.calibration import calibrate
-from ccr.models.checks import lognormal_martingale_table, martingale_table
+from ccr.models.checks import (
+    lognormal_martingale_table,
+    martingale_table,
+    pooled_lognormal_martingale,
+)
 from ccr.models.hull_white import HullWhite
 from ccr.models.params import MarketParams, model_inputs
 from ccr.models.scenario import Scenarios, simulate, time_grid
 from ccr.products.base import Market, mc_price_t0, value_process_check
-from ccr.products.portfolio import Portfolio, load_portfolio, longest_tenor_years
+from ccr.products.portfolio import Portfolio, load_portfolio, longest_tenor_years, trade_values
 
 log = logging.getLogger(__name__)
 
@@ -214,13 +227,45 @@ def build_portfolio(cfg: dict[str, Any], market: Market, vd: pd.Timestamp) -> Po
     return load_portfolio(resolve_path(cfg, "portfolio"), vd, market)
 
 
-def simulation_grid(cfg: dict[str, Any], portfolio: Portfolio) -> np.ndarray:
-    """Weekly then monthly to the last cash flow, plus every portfolio reset and payment."""
-    return time_grid(
+def load_csa_map(cfg: dict[str, Any]) -> dict[str, CSA]:
+    return load_csas(resolve_path(cfg, "csa"))
+
+
+def netting_set_csa(csas: dict[str, CSA], name: str) -> CSA | None:
+    if name == NO_CSA:
+        return None
+    if name not in csas:
+        raise ValueError(f"netting set names CSA {name!r}, which is not in csa.yaml")
+    return csas[name]
+
+
+def simulation_grid(
+    cfg: dict[str, Any], portfolio: Portfolio, csas: dict[str, CSA]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Simulation grid and exposure times.
+
+    Exposure times: weekly to ``weekly_until_years`` (null = the last cash flow), monthly
+    after, plus every reset and payment date. Weekly spacing matters for collateralized
+    netting sets: a payment inside the MPoR causes an exposure spike lasting one MPoR
+    (14 days), and with Basel right-point weights a grid coarser than the MPoR weights
+    those spikes wrongly (see docs/notes/exposure.md for the test against a daily grid).
+
+    The simulation grid adds t - MPoR for every exposure time of a collateralized netting
+    set, so the collateral can be read from the path.
+    """
+    weekly = cfg["simulation"].get("weekly_until_years")
+    exposure_times = time_grid(
         portfolio.maturity,
-        float(cfg["simulation"]["weekly_until_years"]),
+        portfolio.maturity if weekly is None else float(weekly),
         extra=list(portfolio.event_times()),
     )
+    back = [
+        lookback_times(exposure_times, csa.mpor_years)
+        for ns in portfolio.netting_sets.values()
+        if (csa := netting_set_csa(csas, ns.csa)) is not None
+    ]
+    grid = np.unique(np.round(np.concatenate([exposure_times, *back]), 10))
+    return grid, exposure_times
 
 
 def stage_models(cfg: dict[str, Any], curve_res: BootstrapResult | None = None) -> Scenarios:
@@ -229,7 +274,8 @@ def stage_models(cfg: dict[str, Any], curve_res: BootstrapResult | None = None) 
     hw, inputs = build_model(cfg, curve_res)
     scfg = cfg["simulation"]
     market = Market(hw, inputs.fx, inputs.equity, inputs.corr)
-    times = simulation_grid(cfg, build_portfolio(cfg, market, curve_res.valuation_date))
+    pf = build_portfolio(cfg, market, curve_res.valuation_date)
+    times, _ = simulation_grid(cfg, pf, load_csa_map(cfg))
     sc = simulate(
         hw,
         inputs.fx,
@@ -248,16 +294,27 @@ def stage_models(cfg: dict[str, Any], curve_res: BootstrapResult | None = None) 
     mt.to_csv(tables / "martingale_test.csv", index=False, float_format="%.10g")
     lm = lognormal_martingale_table(sc)
     lm.to_csv(tables / "fx_equity_martingale.csv", index=False, float_format="%.10g")
+    n_seeds = int(scfg["pooled_check_seeds"])
+    seeds = [int(cfg["seed"]) + 1 + k for k in range(n_seeds)]
+    pooled, per_seed = pooled_lognormal_martingale(
+        hw, inputs.fx, inputs.equity, inputs.corr, times, int(scfg["n_paths"]), seeds
+    )
+    pooled.to_csv(tables / "fx_equity_martingale_pooled.csv", index=False, float_format="%.6g")
+    per_seed.to_csv(tables / "fx_equity_martingale_by_seed.csv", index=False, float_format="%.6g")
     plots.plot_risk_factors(
         sc, curve_res.valuation_date, reports_dir(cfg, "figures") / "risk_factors.png"
     )
     log.info(
-        "simulated %d paths x %d times; max |z|: bonds %.2f, FX %.2f, equity %.2f",
+        "simulated %d paths x %d times; max |z|: bonds %.2f, FX %.2f, equity %.2f; "
+        "pooled over %d seeds: FX %.2f, equity %.2f",
         sc.n_paths,
         len(times),
         mt["z"].abs().max(),
         lm["fx_z"].abs().max(),
         lm["equity_z"].abs().max(),
+        n_seeds,
+        pooled["fx_z_pooled"].abs().max(),
+        pooled["equity_z_pooled"].abs().max(),
     )
     return sc
 
@@ -278,18 +335,22 @@ def stage_products(
     cfg: dict[str, Any],
     curve_res: BootstrapResult | None = None,
     sc: Scenarios | None = None,
-) -> tuple[Portfolio, pd.DataFrame]:
-    """Price every trade analytically and on the paths; write checks and DV01 tables."""
+) -> tuple[Portfolio, pd.DataFrame, dict[str, np.ndarray]]:
+    """Price every trade analytically and on the paths; write checks and DV01 tables.
+
+    Returns the portfolio, the trade table and the pathwise trade values on the grid.
+    """
     curve_res = curve_res or stage_curve(cfg)
     sc = sc or stage_models(cfg, curve_res)
     market = Market.from_scenarios(sc)
     pf = build_portfolio(cfg, market, curve_res.valuation_date)
+    values = trade_values(pf, sc)
     keys = [float(k) for k in cfg["curve"]["key_rate_tenors"]]
     rows = []
     for ns, trade in pf.trades():
         pv0 = trade.price_t0(market)
         mc, se = mc_price_t0(trade, sc)
-        vp = value_process_check(trade, sc)
+        vp = value_process_check(trade, sc, values[trade.trade_id])
         rows.append(
             {
                 "netting_set": ns,
@@ -317,7 +378,189 @@ def stage_products(
         table["value_process_max_abs_z"].max(),
         by_ns.loc["total", "dv01"],
     )
-    return pf, table
+    return pf, table, values
+
+
+def exposure_profiles(
+    pf: Portfolio,
+    values: dict[str, np.ndarray],
+    sc: Scenarios,
+    exposure_times: np.ndarray,
+    csas: dict[str, CSA],
+) -> tuple[dict[tuple[str, str], ExposureProfile], pd.DataFrame]:
+    """Profiles per (netting set, basis) and standalone trade exposure."""
+    disc = sc.discount()[:, [sc.index(t) for t in exposure_times]]
+    profiles: dict[tuple[str, str], ExposureProfile] = {}
+    trade_rows = []
+    for name, ns in pf.netting_sets.items():
+        v = netting_set_value([values[t.trade_id] for t in ns.trades])
+        bases: list[tuple[str, CSA | None]] = [("uncollateralized", None)]
+        if (csa := netting_set_csa(csas, ns.csa)) is not None:
+            bases.append(("collateralized", csa))
+        for basis, c in bases:
+            e = exposure_paths(v, sc.times, exposure_times, c)
+            profiles[name, basis] = build_profile(
+                name, basis, e, exposure_times, disc, ns.maturity, sc.antithetic
+            )
+        for t in ns.trades:
+            # standalone, uncollateralized, on the netting set's EPE horizon
+            e = exposure_paths(values[t.trade_id], sc.times, exposure_times)
+            p = build_profile(name, "standalone", e, exposure_times, disc, ns.maturity)
+            trade_rows.append(
+                {
+                    "netting_set": name,
+                    "trade_id": t.trade_id,
+                    "type": t.kind,
+                    "standalone_epe": p.epe,
+                    "standalone_peak_pfe_97_5": p.peak(0.975)[0],
+                }
+            )
+    return profiles, pd.DataFrame(trade_rows)
+
+
+def exposure_summary(
+    profiles: dict[tuple[str, str], ExposureProfile], trades: pd.DataFrame
+) -> pd.DataFrame:
+    """One row per netting set and basis, with collateral reduction and netting benefit."""
+    rows = []
+    for (name, _basis), p in profiles.items():
+        row = p.summary()
+        unc = profiles[name, "uncollateralized"]
+        standalone = trades.loc[trades["netting_set"] == name, "standalone_epe"]
+        row["netting_benefit"] = netting_benefit(standalone, unc.epe)
+        row["collateral_reduction_epe"] = 1 - p.epe / unc.epe
+        row["collateral_reduction_eepe"] = 1 - p.eepe / unc.eepe
+        row["collateral_reduction_peak_pfe"] = 1 - p.peak()[0] / unc.peak()[0]
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def collateral_decomposition(
+    pf: Portfolio,
+    values: dict[str, np.ndarray],
+    sc: Scenarios,
+    exposure_times: np.ndarray,
+    csas: dict[str, CSA],
+) -> pd.DataFrame:
+    """Collateralized metrics with the MTA or the MPoR switched off, per CSA netting set.
+
+    Separates the two sources of residual exposure under a VM CSA: the MPoR (value moves
+    before collateral catches up) and the H + MTA under-collateralization band. Both
+    variants use look-back times already on the grid (t and t - MPoR).
+    """
+    disc = sc.discount()[:, [sc.index(t) for t in exposure_times]]
+    rows = []
+    for name, ns in pf.netting_sets.items():
+        base = netting_set_csa(csas, ns.csa)
+        if base is None:
+            continue
+        v = netting_set_value([values[t.trade_id] for t in ns.trades])
+        variants = [
+            ("base: MPoR and H + MTA", base),
+            ("MTA = 0 (MPoR only)", replace(base, mta=0.0)),
+            ("MPoR = 0 (H + MTA only)", replace(base, mpor_business_days=0.0)),
+        ]
+        for label, csa in variants:
+            e = exposure_paths(v, sc.times, exposure_times, csa)
+            p = build_profile(name, label, e, exposure_times, disc, ns.maturity, sc.antithetic)
+            rows.append(
+                {
+                    "netting_set": name,
+                    "variant": label,
+                    "mpor_business_days": csa.mpor_business_days,
+                    "threshold": csa.threshold,
+                    "mta": csa.mta,
+                    "epe": p.epe,
+                    "eepe": p.eepe,
+                    "peak_pfe_97_5": p.peak()[0],
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def convergence_table(
+    cfg: dict[str, Any], market: Market, pf: Portfolio, path_counts: list[int]
+) -> pd.DataFrame:
+    """EPE and its standard error for increasing path counts (uncollateralized).
+
+    Each count uses its own seed (base seed + n), so the rows are independent runs.
+    """
+    csas = load_csa_map(cfg)
+    grid, ex_times = simulation_grid(cfg, pf, csas)
+    # EPE only needs the first year, so the grid stops there
+    grid, ex_times = grid[grid <= 1.0 + 1e-9], ex_times[ex_times <= 1.0 + 1e-9]
+    rows = []
+    for n in path_counts:
+        sc = simulate(
+            market.model, market.fx, market.eq, market.corr, grid, n, int(cfg["seed"]) + n
+        )
+        profiles, _ = exposure_profiles(pf, trade_values(pf, sc), sc, ex_times, csas)
+        row: dict[str, float] = {"n_paths": n}
+        for name in pf.netting_sets:
+            s = profiles[name, "uncollateralized"].summary()
+            row[f"epe_{name}"] = s["epe"]
+            row[f"epe_se_{name}"] = s["epe_se"]
+            row[f"epe_se_x_sqrt_n_{name}"] = s["epe_se"] * np.sqrt(n)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def stage_exposure(
+    cfg: dict[str, Any],
+    curve_res: BootstrapResult | None = None,
+    sc: Scenarios | None = None,
+    products: tuple[Portfolio, pd.DataFrame, dict[str, np.ndarray]] | None = None,
+) -> tuple[dict[tuple[str, str], ExposureProfile], pd.DataFrame]:
+    """Netted and collateralized exposure profiles, metrics, SQL reports and figure."""
+    curve_res = curve_res or stage_curve(cfg)
+    sc = sc or stage_models(cfg, curve_res)
+    pf, _, values = products or stage_products(cfg, curve_res, sc)
+    csas = load_csa_map(cfg)
+    _, ex_times = simulation_grid(cfg, pf, csas)
+    profiles, trades = exposure_profiles(pf, values, sc, ex_times, csas)
+    summary = exposure_summary(profiles, trades)
+
+    tables = reports_dir(cfg, "tables")
+    profile_df = pd.concat([p.frame() for p in profiles.values()], ignore_index=True)
+    profile_df.to_csv(tables / "exposure_profiles.csv", index=False, float_format="%.6g")
+    summary.to_csv(tables / "exposure_summary.csv", index=False, float_format="%.6g")
+    trades.to_csv(tables / "trade_exposure.csv", index=False, float_format="%.6g")
+
+    con = store.connect(resolve_path(cfg, "duckdb"))
+    try:
+        store.write_table(con, "exposure_profile", profile_df)
+        store.write_table(con, "exposure_summary", summary)
+        store.write_table(con, "trade_exposure", trades)
+        for q in ["exposure_profile_by_netting_set", "top_contributors"]:
+            out = store.run_sql(con, resolve_path(cfg, "sql"), q)
+            out.to_csv(tables / f"sql_{q}.csv", index=False, float_format="%.6g")
+    finally:
+        con.close()
+
+    decomp = collateral_decomposition(pf, values, sc, ex_times, csas)
+    decomp.to_csv(tables / "collateral_decomposition.csv", index=False, float_format="%.6g")
+
+    counts = [int(n) for n in cfg["simulation"]["convergence_paths"]]
+    conv = convergence_table(cfg, Market.from_scenarios(sc), pf, counts)
+    conv.to_csv(tables / "exposure_convergence.csv", index=False, float_format="%.6g")
+
+    plots.plot_exposure(
+        profiles,
+        curve_res.valuation_date,
+        sc.n_paths,
+        reports_dir(cfg, "figures") / "exposure_profiles.png",
+    )
+    for _, r in summary.iterrows():
+        log.info(
+            "exposure %s %s: EPE %.0f, EEPE %.0f, peak PFE97.5 %.0f at %.2fy",
+            r["netting_set"],
+            r["basis"],
+            r["epe"],
+            r["eepe"],
+            r["peak_pfe_97_5"],
+            r["t_peak_pfe_97_5"],
+        )
+    return profiles, summary
 
 
 def stage_all(cfg: dict[str, Any]) -> None:
@@ -325,4 +568,5 @@ def stage_all(cfg: dict[str, Any]) -> None:
     stage_load(cfg)
     res = stage_curve(cfg)
     sc = stage_models(cfg, res)
-    stage_products(cfg, res, sc)
+    prod = stage_products(cfg, res, sc)
+    stage_exposure(cfg, res, sc, prod)

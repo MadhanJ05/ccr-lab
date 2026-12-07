@@ -7,6 +7,7 @@
 #   make calibrate derive config/market_params_<date>.yaml (needs `make data` first)
 #   make models    simulate risk factors, martingale checks, fan chart
 #   make products  price the portfolio, pricing checks, DV01 tables
+#   make exposure  EE, PFE, EPE, EEPE by netting set, with and without collateral
 #   make test      run the test suite
 #   make lint      ruff lint and format check
 #   make run       run every offline stage from the snapshot
@@ -16,7 +17,7 @@ PYTHON ?= .venv/bin/python
 CONFIG ?= config/base.yaml
 UV := $(shell command -v uv 2>/dev/null)
 
-.PHONY: install data load curve calibrate models products test lint format run all clean
+.PHONY: install data load curve calibrate models products exposure test lint format run all clean
 
 install:
 ifdef UV
@@ -46,6 +47,9 @@ models:
 
 products:
 	$(PYTHON) -m ccr products --config $(CONFIG)
+
+exposure:
+	$(PYTHON) -m ccr exposure --config $(CONFIG)
 
 test:
 	$(PYTHON) -m pytest -q

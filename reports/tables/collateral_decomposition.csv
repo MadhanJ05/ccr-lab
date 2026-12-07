@@ -1,0 +1,4 @@
+netting_set,variant,mpor_business_days,threshold,mta,epe,eepe,peak_pfe_97_5
+A,base: MPoR and H + MTA,10,0,250000,301737,650259,7.09991e+06
+A,MTA = 0 (MPoR only),10,0,0,281308,626014,7.34991e+06
+A,MPoR = 0 (H + MTA only),0,0,250000,122050,250000,250000

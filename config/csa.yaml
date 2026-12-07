@@ -1,0 +1,18 @@
+# Collateral agreements (credit support annexes). A netting set names one of these in
+# config/portfolio.yaml, or `none` for no collateral.
+#
+#   two_way: both parties post variation margin (false = only the counterparty posts)
+#   threshold: H, USD. Exposure below H is not collateralized (same for both parties)
+#   mta: minimum transfer amount, USD
+#   mpor_business_days: margin period of risk. Collateral at t is set from the portfolio
+#     value at t - MPoR. 10 business days is the Basel floor for OTC derivative netting sets
+#     with daily margining. Converted to calendar days as 7/5 x business days (holidays
+#     ignored), so 10 business days = 14 calendar days.
+
+agreements:
+  vm_two_way:
+    description: two-way variation margin, daily margining, zero threshold
+    two_way: true
+    threshold: 0
+    mta: 250000
+    mpor_business_days: 10

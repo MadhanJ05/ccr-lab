@@ -119,6 +119,7 @@ def time_grid(
 
     ``extra`` times (for example cash-flow dates) are merged in. Times are in years.
     """
+    weekly_until = min(weekly_until, horizon)
     weekly = np.arange(0.0, weekly_until + 1e-12, 7.0 / 365.0)
     monthly = np.arange(weekly_until, horizon + 1e-12, 1.0 / 12.0)
     pts = [weekly, monthly, [horizon]]

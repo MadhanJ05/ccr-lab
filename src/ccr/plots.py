@@ -243,3 +243,70 @@ def plot_risk_factors(sc, valuation_date, path: Path) -> Path:
         )
         fig.tight_layout()
         return save(fig, path)
+
+
+def plot_exposure(profiles, valuation_date, n_paths: int, path: Path) -> Path:
+    """EE and PFE 97.5% profiles in USD millions, one y-axis per panel.
+
+    Colour = collateral basis (blue uncollateralized, orange collateralized); line style =
+    metric (solid EE, dashed PFE 97.5%). One shared legend above the panels.
+    """
+    from matplotlib.lines import Line2D
+
+    colors = {"uncollateralized": SERIES[0], "collateralized": SERIES[1]}
+    dash = (0, (4, 2))
+
+    def line(ax, p, metric: str) -> None:
+        y = p.ee if metric == "ee" else p.pfe[0.975]
+        ax.plot(p.times, y / 1e6, color=colors[p.basis], lw=1.4, ls="-" if metric == "ee" else dash)
+
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(1, 3, figsize=(12.5, 3.9))
+        a_unc, a_col = profiles["A", "uncollateralized"], profiles["A", "collateralized"]
+        b = profiles["B", "uncollateralized"]
+        for p in (a_unc, a_col):
+            line(axes[0], p, "ee")
+            line(axes[1], p, "pfe")
+        line(axes[2], b, "pfe")
+        line(axes[2], b, "ee")
+        axes[0].set_title("Netting set A: EE")
+        axes[1].set_title("Netting set A: PFE 97.5%")
+        axes[2].set_title("Netting set B (no CSA): EE and PFE 97.5%")
+        for ax, mat in zip(axes, [a_unc.maturity, a_unc.maturity, b.maturity], strict=True):
+            ax.set_xlabel("Horizon (years)")
+            ax.set_ylabel("USD millions")
+            ax.set_xlim(0, mat * 1.02)
+            ax.set_ylim(0, None)
+        handles = [
+            Line2D([], [], color=colors["uncollateralized"], lw=1.6, label="EE, uncollateralized"),
+            Line2D([], [], color=colors["collateralized"], lw=1.6, label="EE, collateralized"),
+            Line2D(
+                [],
+                [],
+                color=colors["uncollateralized"],
+                lw=1.6,
+                ls=dash,
+                label="PFE 97.5%, uncollateralized",
+            ),
+            Line2D(
+                [],
+                [],
+                color=colors["collateralized"],
+                lw=1.6,
+                ls=dash,
+                label="PFE 97.5%, collateralized",
+            ),
+        ]
+        fig.legend(handles=handles, loc="lower left", ncol=4, bbox_to_anchor=(0.01, 0.98))
+        fig.suptitle(
+            f"{n_paths:,} paths from {valuation_date:%Y-%m-%d}. Collateral: two-way VM, H = 0, "
+            "MTA = $250k, MPoR = 10 business days. Collateralized spikes: the bank makes a "
+            "payment while collateral still reflects the value before it.",
+            x=0.01,
+            ha="left",
+            fontsize=9,
+            color=INK_2,
+            y=0.0,
+        )
+        fig.tight_layout()
+        return save(fig, path)

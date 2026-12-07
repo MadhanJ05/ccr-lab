@@ -17,7 +17,8 @@ from collections.abc import Sequence
 import numpy as np
 import pandas as pd
 
-from ccr.models.scenario import Scenarios, mc_mean_se
+from ccr.models.hull_white import HullWhite
+from ccr.models.scenario import GBMSpec, Scenarios, mc_mean_se, simulate
 
 
 def martingale_table(
@@ -64,3 +65,51 @@ def lognormal_martingale_table(sc: Scenarios) -> pd.DataFrame:
         out[f"{name}_mc_mean"] = mean
         out[f"{name}_z"] = (mean - exact) / se
     return pd.DataFrame(out)
+
+
+def pooled_lognormal_martingale(
+    model: HullWhite,
+    fx: GBMSpec,
+    eq: GBMSpec,
+    corr: np.ndarray,
+    times: np.ndarray,
+    n_paths: int,
+    seeds: Sequence[int],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """FX and equity martingale check pooled over several independent seeds.
+
+    The z-scores of one run are strongly autocorrelated across dates (neighbouring weekly
+    dates share almost all their noise), so the share of dates with |z| > 2 in one run
+    says little. Pooling len(seeds) runs multiplies the sample size: a real bias would
+    grow the pooled z by sqrt(len(seeds)), noise would not.
+
+    Returns (per-date pooled z, per-seed maximum |z| and share of dates with |z| > 2).
+    Pair averages are accumulated as running sums, so memory does not grow with seeds.
+    """
+    t = np.asarray(times, dtype=float)[1:]
+    exact = {"fx": fx.spot * np.exp(-fx.carry * t), "equity": eq.spot * np.exp(-eq.carry * t)}
+    s1 = {k: np.zeros_like(t) for k in exact}
+    s2 = {k: np.zeros_like(t) for k in exact}
+    n_pairs = 0
+    per_seed = []
+    for seed in seeds:
+        sc = simulate(model, fx, eq, corr, times, n_paths, int(seed), antithetic=True)
+        disc = sc.discount()[:, 1:]
+        h = n_paths // 2
+        row: dict[str, float] = {"seed": int(seed)}
+        for k, paths in [("fx", sc.fx), ("equity", sc.equity)]:
+            x = disc * paths[:, 1:]
+            pair = 0.5 * (x[:h] + x[h:])
+            s1[k] += pair.sum(axis=0)
+            s2[k] += (pair**2).sum(axis=0)
+            z = (pair.mean(axis=0) - exact[k]) / (pair.std(axis=0, ddof=1) / np.sqrt(h))
+            row[f"{k}_max_abs_z"] = float(np.abs(z).max())
+            row[f"{k}_share_abs_z_above_2"] = float((np.abs(z) > 2).mean())
+        n_pairs += h
+        per_seed.append(row)
+    out = {"t": t}
+    for k in exact:
+        mean = s1[k] / n_pairs
+        var = (s2[k] - n_pairs * mean**2) / (n_pairs - 1)
+        out[f"{k}_z_pooled"] = (mean - exact[k]) / np.sqrt(var / n_pairs)
+    return pd.DataFrame(out), pd.DataFrame(per_seed)

@@ -20,6 +20,7 @@ paths:
   duckdb: data/ccr.duckdb
   market_params: config/market_params_2026-11-23.yaml   # written by `make calibrate`
   portfolio: config/portfolio.yaml
+  csa: config/csa.yaml
   reports: reports
   sql: sql
 
@@ -124,5 +125,10 @@ simulation:
   antithetic: true
   # horizon: the last cash flow in the portfolio; grid: weekly, then monthly, plus every
   # reset and payment date of the portfolio
-  weekly_until_years: 0.25    # weekly grid to 3M, then monthly
+  # weekly steps to this time, monthly after; null = weekly to the last cash flow. Weekly
+  # spacing stays below the 14-day MPoR, so exposure spikes from payments inside the MPoR
+  # get the right weight in EPE, EEPE and CVA (tested against a daily grid)
+  weekly_until_years: null
   martingale_check_times: [0.25, 1, 2, 5, 9.5]   # t values for the D(0,t)P(t,T) check
+  convergence_paths: [1250, 2500, 5000, 10000, 20000, 40000]   # EPE standard error vs N
+  pooled_check_seeds: 20      # extra seeds for the pooled FX/equity martingale check

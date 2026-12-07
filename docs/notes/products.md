@@ -151,12 +151,15 @@ $1,217 (0.12%).
 
 ## Validation
 
-Base run, 10,000 antithetic paths, 171 dates:
+Base run, 10,000 antithetic paths, 680 dates:
 
 | Check | Result |
 |---|---|
-| MC time-0 value (mean of discounted pathwise cash flows) vs analytic, each trade | max abs z 0.91 |
-| Value process: E[D(0,t) V(t) + discounted cash flows paid by t] = V(0), every date, each trade | max abs z 2.69 (an FX forward; swaps 1.61) |
+| MC time-0 value (mean of discounted pathwise cash flows) vs analytic, each trade | max abs z 1.73 (B2) |
+| Value process: E[D(0,t) V(t) + discounted cash flows paid by t] = V(0), every date, each trade | max abs z 2.02 (B2, an FX forward; swaps at most 1.10) |
+
+As with the FX martingale check in `docs/notes/models.md`, z values across dates are
+strongly correlated, so the maximum over 680 dates is the number to read.
 
 Unit tests (`tests/test_products.py`, 36 tests):
 

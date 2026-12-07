@@ -216,3 +216,14 @@ def test_time_grid_weekly_then_monthly_with_extras():
     assert np.allclose(np.diff(g[g <= 0.25 - 1e-9])[:5], 7 / 365)
     assert 0.6 in g and 1.234 in g
     assert np.all(np.diff(g) > 0)
+
+
+def test_pooled_martingale_check_reports_every_date_and_seed(hw):
+    from ccr.models.checks import pooled_lognormal_martingale
+
+    g = GRID[:30]
+    pooled, per_seed = pooled_lognormal_martingale(hw, FX, EQ, CORR, g, 2_000, [1, 2, 3])
+    assert len(pooled) == len(g) - 1 and list(per_seed["seed"]) == [1, 2, 3]
+    assert np.isfinite(pooled[["fx_z_pooled", "equity_z_pooled"]].to_numpy()).all()
+    # pooling 3 runs of 1,000 pairs: still no detectable bias
+    assert pooled["fx_z_pooled"].abs().max() < 3.5

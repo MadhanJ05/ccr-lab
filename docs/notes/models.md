@@ -15,9 +15,10 @@ Joint Monte Carlo paths of the three risk factors the portfolio depends on:
 | EUR/USD (USD per EUR) | geometric Brownian motion | spot S(t) |
 | SPY | geometric Brownian motion with a dividend yield | spot E(t) |
 
-The default run is 10,000 paths (5,000 antithetic pairs) on 171 times: weekly to 3 months,
-then monthly to the last cash flow of the portfolio (10.008 years), plus every reset and
-payment date of the trades. Simulation takes about 0.1 seconds.
+The default run is 10,000 paths (5,000 antithetic pairs) on 680 times: weekly to the last
+cash flow of the portfolio (10.008 years), every reset and payment date of the trades, and
+the look-back dates t - MPoR that collateral needs (see `docs/notes/exposure.md` for why
+the grid is weekly throughout). Simulation takes about 0.5 seconds.
 
 All three factors are simulated under the USD risk-neutral measure (bank account
 numeraire). Drifts come from the curve and carry rates. Volatilities and correlations are
@@ -280,19 +281,24 @@ r < 0 at 1 year, 0.6% at 5 years and 1.6% at 10 years.
 
 | Check | Result (base run, 10,000 paths) |
 |---|---|
-| Bond martingale E[D(0,t) P(t,T)] = P(0,T): 5 check times x every later grid time and 11Y to 30Y | 619 checks, max abs z 1.60, none above 2 |
-| Discounted FX with EUR carry, every grid time | 170 checks, max abs z 2.70, 3 above 2 |
-| Discounted equity with dividends, every grid time | 170 checks, max abs z 2.09, 1 above 2 |
+| Bond martingale E[D(0,t) P(t,T)] = P(0,T): 5 check times x every later grid time and 11Y to 30Y | 2,291 checks, max abs z 1.21, none above 2 |
+| Discounted FX with EUR carry, every grid time | 679 dates, max abs z 2.58, 134 above 2 |
+| Discounted equity with dividends, every grid time | 679 dates, max abs z 2.14, 9 above 2 |
+| Same FX and equity checks pooled over 20 more seeds (200,000 paths) | FX max abs z 2.15, equity 1.92 |
 
 z is (MC mean - exact) / MC standard error, using pair averages. The z values across
-maturities and dates share the same paths, so they are strongly correlated. That is why
-none of the 619 bond checks exceeds 2 even though an independent set would show about 5%
-above 2. The maximum is the useful number, not the count.
+maturities and dates share the same paths, so they are strongly correlated, and counts of
+|z| > 2 mean little. For bonds none of 2,291 exceeds 2. For FX, 134 of 679 weekly dates do:
+one excursion of the noise lasts many weeks, and neighbouring dates share almost all
+their noise.
 
-The FX maximum of 2.70 (at t = 0.17) is not a bias. D(0, t) S(t) e^(r_EUR t) is an exact
-lognormal martingale by construction (see Method). In a one-off diagnostic (not part of
-`make all`), over 20 seeds at 200,000 paths the z of a 1Y FX forward's discounted payoff
-had mean -0.12 and standard deviation 1.05, as pure noise should.
+The pooled check settles whether that is bias (`fx_equity_martingale_pooled.csv` and
+`fx_equity_martingale_by_seed.csv`). Twenty more seeds of 10,000 paths each give 200,000
+paths. A real bias would grow the pooled z by sqrt(20) = 4.5; the pooled maximum is 2.15
+for FX and 1.92 for equity. Across the 20 single seeds the FX maximum ranges from 1.31 to
+3.98, and the share of dates above 2 from 0 to 54%. So the base run's 2.58 and 20% are
+ordinary for one seed. By construction D(0, t) S(t) e^(r_EUR t) is an exact lognormal
+martingale (see Method), so this is the expected result.
 
 Unit tests (`tests/test_models.py`, `tests/test_calibration.py`):
 
@@ -325,7 +331,7 @@ Unit tests (`tests/test_models.py`, `tests/test_calibration.py`):
 
 **1. Your rate model is fitted to the curve. How do you know the simulation actually is?**
 Discounted bond prices must be martingales: E[D(0, t) P(t, T)] = P(0, T) for every t and T.
-I check this for 619 (t, T) pairs and the worst gap is 1.6 standard errors. It tests three
+I check this for 2,291 (t, T) pairs and the worst gap is 1.2 standard errors. It tests three
 things together: the fit to the curve (phi), the bond formula, and the pathwise discount
 factor. A wrong convexity term or an approximate integral of r would show up as z-scores
 growing with t.

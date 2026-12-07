@@ -1,0 +1,8 @@
+netting_set,trade_id,type,standalone_epe,standalone_peak_pfe_97_5
+A,A1,irs,776034,7.71743e+06
+A,A2,irs,992223,9.64311e+06
+A,A3,irs,154278,1.70857e+06
+A,A4,fx_forward,841860,6.61852e+06
+A,A5,equity_call,509504,5.11071e+06
+B,B1,irs,1.26464e+06,1.02478e+07
+B,B2,fx_forward,474409,4.87375e+06
