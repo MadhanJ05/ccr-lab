@@ -10,6 +10,7 @@ Commands
     exposure  netting set EE, PFE, EPE, EEPE with and without collateral
     cva     unilateral CVA per counterparty, CS01 and curve-shift sensitivity
     attribution  Euler attribution of EPE, EEPE and CVA to trades, incremental CVA
+    assumptions  discounting and valuation assumption study
     run     everything that runs offline from the snapshot (load, curve, ...)
 """
 
@@ -35,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         ("exposure", "compute exposure profiles and metrics"),
         ("cva", "compute CVA, CS01 and curve sensitivities"),
         ("attribution", "attribute exposure and CVA to trades; incremental CVA"),
+        ("assumptions", "run the discounting and valuation assumption study"),
         ("run", "run every offline stage from the snapshot"),
     ]:
         p = sub.add_parser(name, help=help_text)
@@ -85,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
         print(table[cols].to_string(index=False))
         cols = ["trade_id", "netting_set", "basis", "incremental_cva", "marginal_cva"]
         print(inc[cols].to_string(index=False))
+    elif args.command == "assumptions":
+        table = pipeline.stage_assumptions(cfg)
+        cols = ["scenario", "netting_set", "basis", "pv", "eepe", "peak_pfe_97_5", "cva", "pct_cva"]
+        print(table[cols].to_string(index=False))
     elif args.command == "run":
         pipeline.stage_all(cfg)
     print(f"[{args.command}] done in {time.perf_counter() - t0:.1f}s")

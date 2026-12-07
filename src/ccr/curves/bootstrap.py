@@ -16,8 +16,9 @@ Inputs are the 11 CMT yields on the valuation date (1M to 30Y), as decimals.
    CMT yield. Coupon dates fall on the valuation date + 6k months, k = 1..60.
 
 3. **Semiannual grid.** Par yields for grid maturities that are not CMT tenors (1.5Y,
-   2.5Y, 4Y, ...) are linear interpolations in time between neighbouring tenors. The 1Y
-   bill yield anchors the 1.5Y point.
+   2.5Y, 4Y, ...) are linear interpolations in time between neighbouring tenors (default),
+   or a monotone cubic (PCHIP) through the tenors, which has no kink at the quoted tenors
+   and never overshoots between them. The 1Y bill yield anchors the 1.5Y point.
 
 4. **Bootstrap.** P(0.5) and P(1) come from the 6M and 1Y bills, whose maturities are the
    first two coupon dates. For every later grid point the par condition
@@ -35,12 +36,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import pandas as pd
+from scipy.interpolate import PchipInterpolator
 
 from ccr.curves.curve import DiscountCurve, Interpolation
 from ccr.dates import add_months, tenor_to_months, to_timestamp, year_fraction
+
+ParInterpolation = Literal["linear", "pchip"]
 
 
 def bill_df(y: float, t: float) -> float:
@@ -93,8 +98,12 @@ def bootstrap_treasury(
     par_yields: Mapping[str, float],
     interpolation: Interpolation = "log_linear",
     report: bool = True,
+    par_interpolation: ParInterpolation = "linear",
 ) -> BootstrapResult:
     """Bootstrap a ``DiscountCurve`` from CMT yields keyed by tenor label ('1M' ... '30Y').
+
+    ``interpolation`` sets how the curve fills in between knots; ``par_interpolation`` how
+    par yields are filled in between CMT tenors before the bootstrap (linear or pchip).
 
     With ``report=False`` the repricing and grid tables are skipped (faster, for daily
     curves in calibration).
@@ -126,7 +135,12 @@ def bootstrap_treasury(
     anchor_t = np.r_[t_of(12), [t_of(m) for m, _, _ in coupons]]
     anchor_y = np.r_[y12, [y for _, _, y in coupons]]
     coupon_months = {m for m, _, _ in coupons}
-    par = np.interp(grid_t, anchor_t, anchor_y)
+    if par_interpolation == "linear":
+        par = np.interp(grid_t, anchor_t, anchor_y)
+    elif par_interpolation == "pchip":
+        par = PchipInterpolator(anchor_t, anchor_y, extrapolate=False)(grid_t)
+    else:
+        raise ValueError(f"unknown par interpolation {par_interpolation!r}")
     source = np.where(np.isin(grid_m, list(coupon_months)), "market", "interpolated")
     source[grid_m <= 12] = "bill"
     par[grid_m <= 12] = np.nan  # bills are zero-coupon, no par yield used

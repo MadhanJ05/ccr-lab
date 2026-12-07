@@ -1,6 +1,6 @@
 # Model documentation: ccr-lab counterparty credit risk engine
 
-Version 1.1 (Phase 1 and exposure attribution), 2026-12-06. Valuation date of the base
+Version 1.2 (Phase 1, exposure attribution, assumption study), 2026-12-06. Valuation date of the base
 run: 2026-11-23.
 
 This document follows the structure that US supervisory guidance on model risk management
@@ -207,6 +207,15 @@ S(t) = exp(-lambda t),   lambda = s / LGD,   LGD = 60%
   same paths, with a standard error from the pathwise difference. First-dollar CVA is the
   derivative at zero size.
 
+### 3.7 Assumption study ([notes](docs/notes/assumptions.md))
+
+PV, EEPE, peak PFE and CVA are recomputed with one assumption changed at a time: curve
+interpolation (cubic spline on zero rates, PCHIP on par yields), curve level ±25 bp (with
+booked terms and re-struck at market), the curve of another date (2021-11-23, re-struck),
+MPoR of 5, 10 and 20 business days, and LGD 40% (hazard re-implied from the spread, and
+held). Rows on the base grid reuse the base random numbers, so their changes have paired
+standard errors. Results are in section 5 and RESULTS.md.
+
 ## 4. Data and data quality
 
 ### 4.1 Sources ([notes](docs/notes/data.md))
@@ -264,9 +273,9 @@ the model was dropped or changed.
 
 | # | Assumption or limitation | Effect on results | Direction | Plan |
 |---|---|---|---|---|
-| 1 | Single Treasury curve for discounting and projection; real swaps are SOFR-based and OIS-discounted | Swap PVs and DV01 differ from a SOFR curve; swap spreads are ignored | Unknown, likely small for at-market trades | Phase 2 study: +/-25 bp curve spread |
+| 1 | Single Treasury curve for discounting and projection; real swaps are SOFR-based and OIS-discounted | Swap PVs and DV01 differ from a SOFR curve; swap spreads are ignored | Large on booked trades, small at market | Study: ±25 bp moves CVA by up to 30% (B) with booked terms, under 2% re-struck |
 | 2 | One rate factor: all rate moves perfectly correlated along the curve | Payer and receiver swaps offset perfectly in direction; netting set A's 71.9% netting benefit is overstated | Understates A's exposure | Note; a two-factor model is out of scope |
-| 3 | Hull-White vol fitted to 2Y to 10Y | Model vol 93 bp against 33 bp historical at 3M; 30Y vol understated (68 bp vs 78 bp) | Overstates short-tenor rate exposure | Phase 2 study; monitor fit RMSE |
+| 3 | Hull-White vol fitted to 2Y to 10Y | Model vol 93 bp against 33 bp historical at 3M; 30Y vol understated (68 bp vs 78 bp) | Overstates short-tenor rate exposure | Monitor fit RMSE; vol not varied in the study |
 | 4 | Historical (real-world) calibration | Standard for PFE; CVA is not a market price | Either | Stated in use limits |
 | 5 | Gaussian short rate | Negative rates possible: 0.6% of paths at 5Y, 1.6% at 10Y | Small | Note |
 | 6 | Constant FX and equity vols, flat EUR rate, no smile | Option and FX exposure tails may be off | Likely understates tails | Note |
@@ -276,12 +285,13 @@ the model was dropped or changed.
 | 10 | Cash VM only: no initial margin, no securities collateral, no haircuts | Collateralized exposure higher than with IM | Conservative | Phase 2 covers haircuts for SFTs |
 | 11 | Business days as 7/5 calendar days, no holiday calendar in the MPoR | MPoR is 14 calendar days everywhere | Negligible | Note |
 | 12 | Rating-index OAS as CDS proxy, flat in maturity | CVA level depends on the CDS-bond basis and on the proxy choice | Either | Stated in use limits |
-| 13 | Credit triangle, fixed LGD 60% | No recovery uncertainty; CVA moves with LGD through the hazard | Either | Phase 2 study: LGD 40% vs 60% |
+| 13 | Credit triangle, fixed LGD 60% | No recovery uncertainty; CVA moves with LGD through the hazard | Small under spread-implied hazard | Study: LGD 40% moves CVA by -2% to -5% with the hazard re-implied, -33% with it held |
 | 14 | Unilateral CVA, exposure independent of default | No DVA, no wrong-way risk | Understates CVA for a hedge fund that is long the same risk | Phase 3 |
-| 15 | Linear interpolation of par yields | Forward spike at 19.5Y and drop at 20Y from the 20Y/30Y inversion; no trade reaches it (longest is 10Y) | None on this portfolio | Phase 2 study adds PCHIP |
+| 15 | Linear interpolation of par yields | Forward spike at 19.5Y and drop at 20Y from the 20Y/30Y inversion; no trade reaches it (longest is 10Y) | None on this portfolio | Study: PCHIP par interpolation removes the jump and moves CVA by at most 0.12% |
 | 16 | New, at-market synthetic trades; no fixings history, no business-day adjustment, no payment lag | Results are for a clean book, not a seasoned one | Not applicable | Note |
 | 17 | PFE as an empirical quantile of 10,000 paths | Peak PFE 97.5% rests on about 250 tail paths and is noisier than EE | Noise | Monitor standard error |
 | 18 | Collateralized attribution splits collateral pro rata to trade values on the collateral date | With the $250k MTA the split is not the derivative; A1's CVA contribution is -1,905 by the split and +1,659 by the derivative | Convention | Both reported; ranking checked under both |
+| 19 | MPoR of 10 business days (the floor for daily-margined OTC netting sets) | Collateralized CVA -21.5% at 5 days, +36.9% at 20 days; the largest effect of any modelling choice on netting set A | Either | Study row (e); 20 days applies to large or illiquid netting sets |
 
 ## 6. Validation
 
@@ -314,7 +324,7 @@ been performed.
 
 ### 6.2 Implementation testing
 
-188 tests, all passing (`make test`). They check properties, not only that the code runs.
+197 tests, all passing (`make test`). They check properties, not only that the code runs.
 CI runs lint and the full suite on Python 3.11 and 3.12 on every push, then reruns the
 pipeline from the snapshot and compares the published exposure, CVA, product and
 attribution tables
@@ -330,6 +340,7 @@ attribution tables
 | Exposure (13) | Netting never increases EE; perfect collateral gives zero exposure; par swap profile 0 at start, hump, 0 at maturity; SE falls as 1/sqrt(N); MPoR collateral on a deterministic path; Effective EE and EEPE on known profiles | All pass; EPE SE x sqrt(N) stable at about 694k (A) from 1,250 to 40,000 paths |
 | CVA (9) | Zero without exposure; constant-EE closed forms; monotone in spread and LGD; CS01 matches the analytic derivative; pathwise mean equals the profile formula | All pass |
 | Attribution (15) | Contributions add up on every path and for every metric; without a band each equals a finite-difference derivative; incremental CVA of a small trade equals its first-dollar CVA; first-dollar <= incremental <= standalone | All pass; three planted errors caught |
+| Assumption study (7, plus 2 curve) | Hazard-held LGD scales CVA exactly; a curve shift moves PV by its DV01; re-struck trades are at market; MPoR raises collateralized CVA; paired standard errors; PCHIP reprices and removes the 20Y jump | All pass; a planted seed change caught |
 
 **Single-seed martingale results.** On the base seed, discounted FX shows a max abs z of
 2.58 over 679 dates. Across 20 further seeds the single-seed max ranged from 1.31 to 3.98.
@@ -356,8 +367,11 @@ Done in v1:
 - Monte Carlo convergence: EPE standard error falls as 1/sqrt(N) from 1,250 to 40,000
   paths. At 10,000 paths it is 0.75% of EPE for A and 0.70% for B.
 
-Planned for Phase 2: SA-CCR EAD against 1.4 x EEPE, and an assumption study (curve
-interpolation, curve spread, curve date, MPoR, LGD).
+- Assumption study (section 3.7): interpolation is immaterial for this book (at most
+  0.12% of CVA); the MPoR (collateralized) and the valuation curve of booked trades
+  (uncollateralized) matter most.
+
+Planned for Phase 2: SA-CCR EAD against 1.4 x EEPE.
 
 ### 6.5 Findings and open items
 
@@ -365,11 +379,12 @@ interpolation, curve spread, curve date, MPoR, LGD).
 |---|---|---|
 | F1 | Collateralized peak PFE for A (7.10mm) is a settlement spike: the 1Y FX forward pays inside the MPoR while collateral still reflects the pre-payment value. Collateral cuts EPE by 67% but peak PFE by only 16%. | Feature of the classical model; documented |
 | F2 | A's exposure is low between about 1.2 and 2.5 years because the 5Y payer and 10Y receiver have nearly opposite DV01. One rate factor makes this offset exact in direction. | Limitation 2; documented |
-| F3 | Hull-White overstates short-tenor vol (93 bp vs 33 bp at 3M) | Limitation 3; Phase 2 study |
-| F4 | Forward spike at 19.5Y from the Treasury 20Y/30Y inversion and linear par interpolation | No effect on this book; Phase 2 adds PCHIP |
+| F3 | Hull-White overstates short-tenor vol (93 bp vs 33 bp at 3M) | Limitation 3; monitored |
+| F4 | Forward spike at 19.5Y from the Treasury 20Y/30Y inversion and linear par interpolation | No effect on this book; PCHIP added and tested in the study |
 | F5 | No outcomes analysis yet | Phase 2 backtests |
 | F6 | Under the CSA, per-trade attribution for the offsetting swaps A1 and A2 depends on the collateral split (A1 changes sign). The ranking does not. | Limitation 18; documented |
 | F7 | Euler shares are not removal effects: A2 has 109% of A's uncollateralized CVA, but unwinding it cuts CVA by 21% | Expected (CVA is convex in trade size); documented |
+| F8 | The curve regime moves CVA more than any modelling choice: on the 2021 curve (re-struck) A's uncollateralized CVA is +41% and B's -24%, from forward-curve drift and higher discount factors | Market state, not a choice; documented |
 
 ## 7. Ongoing monitoring plan
 
@@ -390,7 +405,7 @@ the change log. Red stops use of the affected output until resolved.
 | Change in each correlation vs calibrated | Monthly | < 0.2 | 0.2 to 0.4 | > 0.4 | Rates/FX sign matters for FX forwards |
 | PFE backtest, Basel traffic light | Quarterly | Green zone | Yellow zone | Red zone | Phase 2 |
 | CI reproduce step | Each push | Pass | n/a | Fail | Tables must match the snapshot run |
-| Runtime of the base run | Each run | < 2 min | 2 to 5 min | > 5 min | Target 2 min; base run about 30 s |
+| Runtime of the base run | Each run | < 2 min | 2 to 5 min | > 5 min | Target 2 min; full run about 50 s |
 
 Recalibration is annual or when a red or repeated amber appears on a drift metric. Each
 recalibration writes a new market parameters file with its own provenance hashes, and the
@@ -406,8 +421,9 @@ change is logged in section 8.
 | 0.4 | 2026-12-06 | Swaps, FX forwards, SPY options; two-netting-set portfolio | `420d040` |
 | 0.5 | 2026-12-06 | Exposure engine, classical MPoR collateral, Basel metrics; weekly grid to maturity in place of the suggested weekly/monthly grid (section 6.1) | `248a738` |
 | 1.0 | 2026-12-06 | Unilateral CVA, CS01, curve shifts; RESULTS.md, README and this document; CI reproduce step | `7ede2c8` |
-| 1.1 | 2026-12-06 | Euler attribution of EPE, EEPE and CVA to trades; incremental CVA of proposed trades | this release |
+| 1.1 | 2026-12-06 | Euler attribution of EPE, EEPE and CVA to trades; incremental CVA of proposed trades | `c4216af` |
+| 1.2 | 2026-12-06 | Assumption study (interpolation, curve level, curve date, MPoR, LGD); PCHIP par interpolation option in the bootstrap | this release |
 
-Planned for Phase 2: assumption study, securities financing
+Planned for Phase 2: securities financing
 netting set, SA-CCR benchmark, supervisory stress scenario, PFE and VaR backtests,
 monitoring report, ML surrogate pricer.

@@ -848,6 +848,46 @@ def stage_attribution(
     return table, inc
 
 
+def stage_assumptions(
+    cfg: dict[str, Any],
+    curve_res: BootstrapResult | None = None,
+    sc: Scenarios | None = None,
+    products: tuple[Portfolio, pd.DataFrame, dict[str, np.ndarray]] | None = None,
+) -> pd.DataFrame:
+    """Discounting and valuation assumption study: PV, EEPE, peak PFE and CVA per scenario."""
+    from ccr import assumptions
+
+    curve_res = curve_res or stage_curve(cfg)
+    sc = sc or stage_models(cfg, curve_res)
+    products = products or stage_products(cfg, curve_res, sc)
+    scenarios = assumptions.run_study(cfg, curve_res, sc, products)
+    table = assumptions.study_table(scenarios)
+    tables = reports_dir(cfg, "tables")
+    table.to_csv(tables / "assumption_study.csv", index=False, float_format="%.10g")
+    con = store.connect(resolve_path(cfg, "duckdb"))
+    try:
+        store.write_table(con, "assumption_study", table)
+    finally:
+        con.close()
+    plots.plot_assumptions(
+        table, curve_res.valuation_date, sc.n_paths, reports_dir(cfg, "figures") / "assumptions.png"
+    )
+    for _, r in table.iterrows():
+        log.info(
+            "assumption %-22s %s %-16s CVA %8.0f (%+6.1f%%, SE of change %.0f), EEPE %9.0f, "
+            "peak PFE %10.0f",
+            r["scenario"],
+            r["netting_set"],
+            r["basis"],
+            r["cva"],
+            100 * r["pct_cva"],
+            r["d_cva_se"],
+            r["eepe"],
+            r["peak_pfe_97_5"],
+        )
+    return table
+
+
 def stage_all(cfg: dict[str, Any]) -> None:
     """Every offline stage, in order, then RESULTS.md and the README blocks."""
     from ccr import report
@@ -875,6 +915,8 @@ def stage_all(cfg: dict[str, Any]) -> None:
     lap("cva")
     stage_attribution(cfg, res, sc, prod)
     lap("attribution")
+    stage_assumptions(cfg, res, sc, prod)
+    lap("assumptions")
     times.append(("total", time.perf_counter() - t_start))
     pd.DataFrame(times, columns=["stage", "seconds"]).to_csv(
         reports_dir(cfg, "tables") / "run_timings.csv", index=False, float_format="%.1f"

@@ -9,8 +9,8 @@ variation margin CSA, and unilateral CVA from market credit spreads. Market data
 regenerates every number and figure below.
 
 **Status:** Phase 1 (core engine) complete. Phase 2 in progress: exposure attribution
-done; assumption study, securities financing, SA-CCR, stress testing, backtesting and ML
-surrogate next.
+and the assumption study done; securities financing, SA-CCR, stress testing, backtesting
+and ML surrogate next.
 
 ![Exposure profiles](reports/figures/exposure_profiles.png)
 
@@ -54,6 +54,14 @@ What stands out:
 
 ![Exposure attribution](reports/figures/attribution.png)
 
+- Assumption study: for the collateralized netting set the MPoR matters most (20 days adds
+  37% to CVA). For the uncollateralized ones it is the curve the booked trades are valued
+  on (25 bp lower adds 30% to B's CVA, through mark-to-market; re-struck at market, under
+  2%). Curve interpolation moves CVA by at most 0.12%, and LGD by 2% to 5% when the hazard
+  comes from the spread.
+
+![Assumption study](reports/figures/assumptions.png)
+
 ## Methodology
 
 | Step | Method | Notes |
@@ -65,6 +73,7 @@ What stands out:
 | Exposure | Netting, classical MPoR collateral model (10 business days, H + MTA), weekly grid with every payment date, Basel EE/PFE/EPE/EEPE | [exposure](docs/notes/exposure.md) |
 | CVA | LGD x sum of discounted EE x default probability, flat hazard from ICE BofA OAS (credit triangle), CS01, curve shifts | [cva](docs/notes/cva.md) |
 | Attribution | Euler allocation of EE, EPE, EEPE and CVA to trades (collateral split pro rata under the CSA), incremental and first-dollar CVA of proposed trades | [attribution](docs/notes/attribution.md) |
+| Assumptions | PV, EEPE, peak PFE and CVA under other curve interpolations, curve levels and dates, MPoRs and LGDs, one change at a time on common random numbers | [assumptions](docs/notes/assumptions.md) |
 
 Model documentation in the structure of SR 11-7 (purpose, methodology, data,
 assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
@@ -72,7 +81,7 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 ## Validation
 
 <!-- validation:start -->
-- 188 tests: 188 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
+- 197 tests: 197 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
 - Curve: the 11 Treasury inputs reprice to within 7.4e-12 bp.
 - Hull-White martingale test: E[D(0,t) P(t,T)] = P(0,T) within 1.21 standard errors over 2,291 (t, T) pairs.
 - Discounted FX and SPY are martingales: max |z| 2.58 and 2.14 over 679 dates; 2.15 and 1.92 pooled over 20 more seeds (200,000 paths).
@@ -80,6 +89,7 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 - Exposure: netting never increases EE; perfect collateral (H = MTA = MPoR = 0) gives zero exposure; EPE standard error falls as 1/sqrt(N).
 - CVA: zero without exposure, matches the constant-EE closed form, CS01 matches the analytic derivative.
 - Attribution: trade contributions add up to EE, EPE, EEPE and CVA on every path; without an H + MTA band each contribution equals the derivative in the trade's size; the incremental CVA of a small trade equals its first-dollar CVA.
+- Assumption study: each row changes one input; LGD with the hazard held scales CVA exactly; a curve shift moves PV by its DV01; re-struck trades are at market; rows on the base paths have paired standard errors.
 <!-- validation:end -->
 
 Every module's tests prove a property (repricing, martingales, closed forms, limiting
@@ -98,7 +108,7 @@ make all       # lint, tests, every stage from the snapshot, RESULTS.md and this
 `make all` needs no internet and no licensed data: it runs from the committed snapshot and
 the committed market parameters file. `make data` downloads the licensed series (below),
 after which `make calibrate` regenerates the parameters file byte for byte. The full run
-takes about 30 seconds on a laptop.
+takes about a minute on a laptop.
 
 ## Limitations
 
@@ -142,7 +152,8 @@ config/        run configuration, portfolio, CSA terms, market parameters file
 data/snapshot/ frozen market data with a hashed manifest
 sql/           report queries run against DuckDB
 src/ccr/       data/ curves/ models/ products/ exposure/ collateral/ cva/ attribution/
-               pipeline.py (stages), report.py (RESULTS.md), plots.py, cli.py
+               pipeline.py (stages), assumptions.py (study), report.py (RESULTS.md),
+               plots.py, cli.py
 tests/         pytest suite
 reports/       generated figures and tables
 docs/notes/    plain-English notes per module, with worked examples

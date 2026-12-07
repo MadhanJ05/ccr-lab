@@ -153,3 +153,13 @@ attribution:
     - netting_set: A
       purpose: unwinds A2 (equal and opposite 10Y swap)
       trade: {id: A-P1, type: irs, side: payer, notional: 50000000, tenor: 10Y, fixed_rate: par}
+
+assumptions:
+  # Discounting and valuation assumption study: one change at a time against the base run.
+  # Model parameters, spots, spreads, seed and path count stay at base in every row.
+  curve_interpolation: [cubic_zero]   # cubic spline on zero rates (curve between knots)
+  par_interpolation: [pchip]          # monotone cubic through the CMT par yields
+  curve_shift_bp: [-25, 25]           # proxy for swap vs Treasury discounting; booked terms
+  curve_date: "2021-11-23"            # low-rate regime, 5 years earlier; trades re-struck
+  mpor_business_days: [5, 10, 20]     # collateralized netting set only
+  lgd: [0.4]                          # with the hazard re-implied, and with it held

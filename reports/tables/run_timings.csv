@@ -1,9 +1,10 @@
 stage,seconds
 load,1.2
 curve,0.2
-models,10.5
+models,10.3
 products,2.3
 exposure,5.5
-cva,5.8
-attribution,3.3
-total,28.8
+cva,5.7
+attribution,3.2
+assumptions,23.6
+total,51.9

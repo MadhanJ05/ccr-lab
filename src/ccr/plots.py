@@ -391,3 +391,81 @@ def plot_attribution(profiles, table, valuation_date, n_paths: int, path: Path) 
         )
         fig.tight_layout()
         return save(fig, path)
+
+
+def plot_assumptions(table, valuation_date, n_paths: int, path: Path) -> Path:
+    """CVA change per assumption, one panel per netting set and basis, shared rows.
+
+    Bars are the relative CVA change against each row's reference (the base run, or the
+    10-day MPoR row for the other MPoR rows). Colour = row kind.
+    """
+    from matplotlib.patches import Patch
+
+    kinds = {
+        "assumption": (SERIES[0], "Modelling assumption"),
+        "regime": (SERIES[3], "Market regime"),
+        "contrast": ("#a7a7a7", "Contrast (hazard held, not spread-consistent)"),
+    }
+    rows = table[table["scenario"] != table["reference"]]
+    order = list(dict.fromkeys(rows["scenario"]))
+    labels = dict(zip(rows["scenario"], rows["label"], strict=False))
+    panels = list(dict.fromkeys(zip(rows["netting_set"], rows["basis"], strict=True)))
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(1, len(panels), figsize=(12.5, 4.6), sharey=True)
+        span = max(0.45, float(rows["pct_cva"].abs().max()) * 1.35)
+        for ax, (name, basis) in zip(axes, panels, strict=True):
+            sel = rows[(rows["netting_set"] == name) & (rows["basis"] == basis)]
+            by_id = {r["scenario"]: r for _, r in sel.iterrows()}
+            for y, sid in enumerate(order):
+                if sid not in by_id:
+                    ax.annotate(
+                        "n/a",
+                        (0, y),
+                        xytext=(4, 0),
+                        textcoords="offset points",
+                        va="center",
+                        fontsize=8,
+                        color=AXIS,
+                    )
+                    continue
+                r = by_id[sid]
+                val = 100 * r["pct_cva"]
+                ax.barh(y, val, height=0.7, color=kinds[r["kind"]][0])
+                ax.annotate(
+                    f"{val:+.1f}%",
+                    (val, y),
+                    xytext=(4 if val >= 0 else -4, 0),
+                    textcoords="offset points",
+                    ha="left" if val >= 0 else "right",
+                    va="center",
+                    fontsize=8,
+                    color=INK_2,
+                )
+            ax.axvline(0, color=AXIS, lw=0.9, zorder=1)
+            ax.grid(axis="y", visible=False)
+            ax.set_xlim(-100 * span, 100 * span)
+            base_cva = float(
+                table[
+                    (table["scenario"] == "base")
+                    & (table["netting_set"] == name)
+                    & (table["basis"] == basis)
+                ]["cva"].iloc[0]
+            )
+            ax.set_title(f"{name} {basis}\nbase CVA {base_cva / 1e3:,.1f}k", fontsize=10)
+            ax.set_xlabel("CVA change (%)")
+        axes[0].set_yticks(range(len(order)), [labels[s] for s in order])
+        axes[0].set_ylim(len(order) - 0.4, -0.6)
+        handles = [Patch(color=c, label=lab) for c, lab in kinds.values()]
+        fig.legend(handles=handles, loc="lower left", ncol=3, bbox_to_anchor=(0.01, 0.99))
+        fig.suptitle(
+            f"{n_paths:,} paths from {valuation_date:%Y-%m-%d}. Change against the base run; "
+            "MPoR rows against the 10-day MPoR on the same paths. Curve shifts and "
+            "interpolation share random numbers with the base run.",
+            x=0.01,
+            ha="left",
+            fontsize=9,
+            color=INK_2,
+            y=0.0,
+        )
+        fig.tight_layout()
+        return save(fig, path)

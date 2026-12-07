@@ -37,7 +37,8 @@ jobs:
       - name: Reproduce the published results from the snapshot
         run: |
           mkdir -p /tmp/published
-          for f in exposure_summary cva products attribution_trades incremental_cva; do
+          for f in exposure_summary cva products attribution_trades incremental_cva \
+                   assumption_study; do
             cp reports/tables/$f.csv /tmp/published/
           done
           python -m ccr run --config config/base.yaml
@@ -46,7 +47,7 @@ jobs:
           import pandas as pd
 
           for f in ["exposure_summary.csv", "cva.csv", "products.csv",
-                    "attribution_trades.csv", "incremental_cva.csv"]:
+                    "attribution_trades.csv", "incremental_cva.csv", "assumption_study.csv"]:
               old = pd.read_csv(f"/tmp/published/{f}")
               new = pd.read_csv(f"reports/tables/{f}")
               num = old.select_dtypes("number").columns

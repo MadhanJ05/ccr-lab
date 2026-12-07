@@ -117,6 +117,38 @@ def test_real_inputs_reprice_within_0_1bp(committed_market, interp):
     assert res.repricing["price_error_per_100"].abs().max() < 1e-8
 
 
+def test_pchip_par_interpolation_reprices_and_does_not_overshoot(committed_market):
+    md, vd = committed_market
+    res = bootstrap_treasury(vd, md.cmt_par_yields(vd), par_interpolation="pchip")
+    assert res.max_abs_error_bp < 0.1
+    assert res.max_abs_grid_error_bp < 0.1
+    # every interpolated par yield lies between the quoted yields on either side
+    g = res.grid
+    quoted = g[g["source"] == "market"]
+    for _, r in g[g["source"] == "interpolated"].iterrows():
+        lo = quoted[quoted["t"] < r["t"]]["par_yield_pct"]
+        hi = quoted[quoted["t"] > r["t"]]["par_yield_pct"]
+        if len(lo) and len(hi):
+            pair = (lo.iloc[-1], hi.iloc[0])
+            assert min(pair) - 1e-12 <= r["par_yield_pct"] <= max(pair) + 1e-12
+    with pytest.raises(ValueError, match="par interpolation"):
+        bootstrap_treasury(vd, md.cmt_par_yields(vd), par_interpolation="cubic")
+
+
+def test_pchip_par_removes_the_20y_forward_jump(committed_market):
+    # linear par interpolation kinks the par curve at 20Y (the 20Y yield is above the 30Y),
+    # which the bootstrap turns into a jump in forwards; PCHIP has no kink at the tenors
+    md, vd = committed_market
+    t = [year_fraction(vd, add_months(vd, m)) for m in (234, 240, 246)]  # 19.5Y, 20Y, 20.5Y
+
+    def jump(par_interpolation):
+        c = bootstrap_treasury(vd, md.cmt_par_yields(vd), par_interpolation=par_interpolation)
+        return float(c.curve.fwd(t[0], t[1]) - c.curve.fwd(t[1], t[2]))
+
+    assert jump("linear") > 0.01  # more than 100 bp
+    assert abs(jump("pchip")) < 0.001  # less than 10 bp
+
+
 def test_bootstrap_rejects_missing_short_bills():
     q = quotes_from_true_curve(CMT)
     del q["6M"]
