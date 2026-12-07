@@ -81,6 +81,10 @@ def collect(cfg: dict[str, Any]) -> dict[str, Any]:
         "study": read("assumption_study") if (t / "assumption_study.csv").exists() else None,
         "sft": read("sft_summary") if (t / "sft_summary.csv").exists() else None,
         "sft_sweeps": read("sft_sweeps") if (t / "sft_sweeps.csv").exists() else None,
+        "saccr": read("saccr_summary") if (t / "saccr_summary.csv").exists() else None,
+        "saccr_trades": read("saccr_trades") if (t / "saccr_trades.csv").exists() else None,
+        "saccr_variants": read("saccr_variants") if (t / "saccr_variants.csv").exists() else None,
+        "saccr_classes": read("saccr_classes") if (t / "saccr_classes.csv").exists() else None,
         "tests": test_summary(resolve_path(cfg, "reports") / "junit.xml"),
     }
 
@@ -343,6 +347,92 @@ def sft_section(d: dict[str, Any]) -> str | None:
     )
 
 
+def saccr_section(d: dict[str, Any]) -> str | None:
+    """Phase 2, module 11: SA-CCR EAD against 1.4 x EEPE, variants and trade ratios."""
+    sm, tr, va = d.get("saccr"), d.get("saccr_trades"), d.get("saccr_variants")
+    cl = d.get("saccr_classes")
+    if sm is None or tr is None or va is None or cl is None:
+        return None
+    lines = [
+        "| Netting set | Basis | V | C | RC | AddOn IR | AddOn FX | AddOn EQ | Multiplier "
+        "| SA-CCR EAD | 1.4 x EEPE | Ratio |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for _, r in sm.iterrows():
+        lines.append(
+            f"| {r['netting_set']} | {r['basis']} | {_usd(r['v'])} | {_usd(r['c'])} "
+            f"| {_usd(r['rc'])} | {_usd(r['addon_ir'])} | {_usd(r['addon_fx'])} "
+            f"| {_usd(r['addon_eq'])} | {r['multiplier']:.3f} | {_usd(r['ead'])} "
+            f"| {_usd(r['ead_imm'])} | {r['ratio']:.2f}x |"
+        )
+    var_lines = [
+        "| Variant | Netting set | Basis | SA-CCR EAD | Change | Ratio |",
+        "|---|---|---|---|---|---|",
+    ]
+    for (ns, basis), g in va.groupby(["netting_set", "basis"], sort=False):
+        base = float(g.loc[g["variant"] == "base", "ead"].iloc[0])
+        for _, r in g.iterrows():
+            if r["variant"] == "base":
+                continue
+            var_lines.append(
+                f"| {r['variant']} | {ns} | {basis} | {_usd(r['ead'])} "
+                f"| {100 * (r['ead'] / base - 1):+.1f}% | {r['ratio']:.2f}x |"
+            )
+    trade_lines = [
+        "| Trade | Class | Hedging set | Bucket | Delta | MF | Effective notional "
+        "| SA-CCR EAD alone | 1.4 x EEPE alone | Ratio |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for _, r in tr.iterrows():
+        bucket = "" if pd.isna(r["bucket"]) else str(int(r["bucket"]))
+        trade_lines.append(
+            f"| {r['trade_id']} | {r['asset_class']} | {r['hedging_set']} | {bucket} "
+            f"| {r['delta']:+.3f} | {r['mf']:.3f} | {_usd(r['effective_notional'])} "
+            f"| {_usd(r['standalone_ead'])} | {_usd(r['standalone_ead_imm'])} "
+            f"| {r['standalone_ratio']:.2f}x |"
+        )
+    class_lines = [
+        "| Netting set | Asset class | Trades | SA-CCR alone | SA-CCR netted | Reduction "
+        "| 1.4 x EEPE alone | 1.4 x EEPE netted | Reduction |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for _, r in cl.iterrows():
+        what = "all (EAD)" if r["asset_class"] == "all" else f"{r['asset_class']} (add-on)"
+        class_lines.append(
+            f"| {r['netting_set']} | {what} | {r['trades']} | {_usd(r['saccr_alone'])} "
+            f"| {_usd(r['saccr_netted'])} | {_pct(r['saccr_reduction'])} "
+            f"| {_usd(r['imm_alone'])} | {_usd(r['imm_netted'])} "
+            f"| {_pct(r['imm_reduction'])} |"
+        )
+    bullets = []
+    for ns, g in tr.groupby("netting_set", sort=False):
+        un = _row(sm, netting_set=ns, basis="uncollateralized")
+        bullets.append(
+            f"- Netting set {ns}, uncollateralized: trade ratios run "
+            f"{g['standalone_ratio'].min():.2f}x to {g['standalone_ratio'].max():.2f}x; the "
+            f"netting set ratio is {un['ratio']:.2f}x."
+        )
+    return (
+        "### SA-CCR benchmark\n\n"
+        "SA-CCR EAD (Basel CRE52, alpha 1.4) for each netting set against the internal-model "
+        "form 1.4 x EEPE from the simulation. V is the netting set value today and C the "
+        "variation margin held under the classical CSA model. A collateralized is margined "
+        "(MPoR 10 business days, the CRE52.50 floor); the other rows are unmargined. USD. "
+        "Discussion: [docs/notes/saccr.md](docs/notes/saccr.md).\n\n"
+        + "\n".join(lines)
+        + "\n\n"
+        + "\n".join(bullets)
+        + "\n\nVariants, one change at a time (change against the base SA-CCR EAD of the "
+        "same row):\n\n"
+        + "\n".join(var_lines)
+        + "\n\nTrade inputs (unmargined) and each trade as its own netting set:\n\n"
+        + "\n".join(trade_lines)
+        + "\n\nNetting within and across asset classes, unmargined. SA-CCR nets within a "
+        "class through the hedging set formulas and adds the classes (CRE52.25); the "
+        "simulation nets everything with the estimated correlations:\n\n" + "\n".join(class_lines)
+    )
+
+
 def validation_lines(d: dict[str, Any]) -> list[str]:
     mart, ln, po, pr = d["mart"], d["lognormal"], d["pooled"], d["products"]
     n = d["tests"]
@@ -401,6 +491,17 @@ def validation_lines(d: dict[str, Any]) -> list[str]:
             if d.get("sft") is not None
             else []
         ),
+        *(
+            [
+                "- SA-CCR: reproduces the EAD of Basel worked example 1 (BCBS 279) and the "
+                "interest rate add-on of example 5; each component (supervisory duration, "
+                "maturity factors, option delta, bucket and hedging set aggregation, "
+                "multiplier, margined replacement cost, the cap at the unmargined EAD) is "
+                "checked by hand."
+            ]
+            if d.get("saccr") is not None
+            else []
+        ),
     ]
 
 
@@ -414,7 +515,7 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
         f"{float(timings.loc[timings['stage'] == 'total', 'seconds'].iloc[0]):.0f} s for the "
         "full `run` (load, curve, models with the 20-seed pooled check, products, exposure "
         "with the convergence runs, CVA with two curve-shift runs, attribution, assumption "
-        "study, securities financing)"
+        "study, securities financing, SA-CCR)"
         if timings is not None
         else "not recorded"
     )
@@ -476,7 +577,12 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
             f"{pr['z_t0'].abs().max():.2f}"
         ),
     }
-    sections = [attribution_section(d), assumptions_section(d), sft_section(d)]
+    sections = [
+        attribution_section(d),
+        assumptions_section(d),
+        sft_section(d),
+        saccr_section(d),
+    ]
     phase2 = "\n\n".join(x for x in sections if x) or "Not started."
     body = f"""# Results
 

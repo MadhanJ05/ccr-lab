@@ -186,3 +186,11 @@ sft:
     equity_vol_scale: {trade: S1, values: [0.5, 1.0, 1.5, 2.0]}
     rates_equity_corr: {trade: S3, values: [-0.9, -0.6, -0.3, 0.0, 0.3, 0.6, 0.9]}
     mpor_business_days: {trades: [S1, S2, S3], values: [5, 10, 20]}
+
+saccr:
+  # SA-CCR (CRE52) benchmark against 1.4 x EEPE. Variants show what moves the EAD.
+  bucket_variant: {trade: A1, bucket: 2}   # a new 5Y swap ends 5.003 years out (ACT/365F),
+                                           # just past the 5-year edge of IR bucket 2
+  commercial_end_user_variant: [B]         # US rule: alpha = 1 for a commercial end-user
+                                           # (12 CFR 217.132(c)(5)(iv)); B is a corporate hedger
+  mpor_variant_business_days: 20           # CRE52.51 floor for large or illiquid netting sets

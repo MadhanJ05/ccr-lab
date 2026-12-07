@@ -560,3 +560,100 @@ def plot_sft(profiles, sweeps, valuation_date, n_paths: int, path: Path) -> Path
         )
         fig.tight_layout()
         return save(fig, path)
+
+
+def plot_saccr(summary, trades, valuation_date, n_paths: int, path: Path) -> Path:
+    """SA-CCR EAD by component against 1.4 x EEPE, per netting set; trade-level ratios.
+
+    Left: one pair of bars per netting set and basis. The SA-CCR bar is split into
+    alpha x RC and alpha x multiplier x each asset class add-on (they add up to EAD
+    because the multiplier is applied to the sum). Right: each trade as its own netting
+    set, SA-CCR EAD divided by 1.4 x its standalone EEPE.
+    """
+    parts = [
+        ("rc", "RC", SERIES[3]),
+        ("addon_ir", "IR add-on", SERIES[0]),
+        ("addon_fx", "FX add-on", SERIES[1]),
+        ("addon_eq", "Equity add-on", SERIES[2]),
+    ]
+    with plt.rc_context(STYLE):
+        fig, (ax1, ax2) = plt.subplots(
+            1, 2, figsize=(12.5, 4.6), gridspec_kw={"width_ratios": [1.5, 1]}
+        )
+        ticks, labels = [], []
+        for k, r in enumerate(summary.itertuples()):
+            y = 3 * k
+            left = 0.0
+            for col, lab, color in parts:
+                scale = r.alpha * (1.0 if col == "rc" else r.multiplier)
+                w = scale * getattr(r, col) / 1e6
+                # the margined cap scales every part down in proportion
+                w *= r.ead / r.ead_uncapped if r.ead_uncapped > 0 else 1.0
+                ax1.barh(y, w, left=left, height=0.8, color=color, label=lab if k == 0 else None)
+                left += w
+            ax1.annotate(
+                f"{r.ead / 1e6:,.2f}",
+                (left, y),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8,
+                color=INK_2,
+            )
+            ax1.barh(y + 0.9, r.ead_imm / 1e6, height=0.8, color=INK_2,
+                     label="1.4 x EEPE (simulation)" if k == 0 else None)  # fmt: skip
+            ax1.annotate(
+                f"{r.ead_imm / 1e6:,.2f}  (SA-CCR {r.ratio:.1f}x)",
+                (r.ead_imm / 1e6, y + 0.9),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8,
+                color=INK_2,
+            )
+            ticks.append(y + 0.45)
+            labels.append(f"{r.netting_set} {r.basis}")
+        ax1.set_yticks(ticks, labels)
+        ax1.set_ylim(3 * len(summary) - 1.2, -0.8)
+        ax1.grid(axis="y", visible=False)
+        ax1.set_xlabel("EAD, USD millions")
+        ax1.set_title("SA-CCR EAD by component vs 1.4 x EEPE")
+        ax1.set_xlim(0, summary["ead"].max() / 1e6 * 1.35)
+        ax1.legend(loc="lower right")
+
+        t = trades.sort_values(["netting_set", "trade_id"])
+        y = np.arange(len(t))
+        ax2.barh(y, t["standalone_ratio"], height=0.7, color=SERIES[0])
+        for yi, (ratio, ead) in enumerate(
+            zip(t["standalone_ratio"], t["standalone_ead"], strict=True)
+        ):
+            ax2.annotate(
+                f"{ratio:.1f}x  ({ead / 1e6:,.2f}mm)",
+                (ratio, yi),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8,
+                color=INK_2,
+            )
+        ax2.axvline(1.0, color=AXIS, lw=0.9)
+        ax2.set_yticks(
+            y, [f"{a} {b}" for a, b in zip(t["trade_id"], t["asset_class"], strict=True)]
+        )
+        ax2.set_ylim(len(t) - 0.4, -0.6)
+        ax2.grid(axis="y", visible=False)
+        ax2.set_xlim(0, t["standalone_ratio"].max() * 1.45)
+        ax2.set_xlabel("SA-CCR EAD / (1.4 x EEPE), each trade alone")
+        ax2.set_title("Trade by trade")
+        fig.suptitle(
+            f"SA-CCR (CRE52) at {valuation_date:%Y-%m-%d} against the internal-model form "
+            f"1.4 x EEPE from {n_paths:,} paths. A collateralized is margined (MPoR 10 "
+            "business days); the others are unmargined.",
+            x=0.01,
+            ha="left",
+            fontsize=9,
+            color=INK_2,
+            y=0.0,
+        )
+        fig.tight_layout()
+        return save(fig, path)

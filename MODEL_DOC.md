@@ -1,7 +1,7 @@
 # Model documentation: ccr-lab counterparty credit risk engine
 
-Version 1.3 (Phase 1, exposure attribution, assumption study, securities financing),
-2026-12-06. Valuation date of the base
+Version 1.4 (Phase 1, exposure attribution, assumption study, securities financing,
+SA-CCR benchmark), 2026-12-06. Valuation date of the base
 run: 2026-11-23.
 
 This document follows the structure that US supervisory guidance on model risk management
@@ -44,7 +44,7 @@ of netting and collateral can be read off directly.
 | Use | Metric | Comment |
 |---|---|---|
 | Credit limit monitoring | Peak PFE 97.5% | Real-world calibration, the usual basis for PFE |
-| Capital benchmark | EEPE, and 1.4 x EEPE as an internal-model-style EAD | Compared with SA-CCR in Phase 2 |
+| Capital benchmark | EEPE, and 1.4 x EEPE as an internal-model-style EAD; SA-CCR EAD (CRE52) | Comparison only; not a regulatory EAD |
 | CVA estimate | CVA, CS01, rate sensitivity | Indicative only, see below |
 | Netting and collateral analysis | Netting benefit, collateral reduction | Same paths for every basis |
 | Risk drivers and new-trade CVA | Euler contributions to EPE, EEPE and CVA; incremental CVA | Under a CSA with an MTA the split is a convention |
@@ -246,6 +246,21 @@ standard errors. Results are in section 5 and RESULTS.md.
 - Sweeps, one input at a time: haircut, cash collateral level, collateral maturity, SPY
   volatility, rates-equity correlation (hence SPY-note correlation), MPoR.
 
+### 3.9 SA-CCR benchmark ([notes](docs/notes/saccr.md))
+
+- SA-CCR EAD = 1.4 (RC + multiplier x AddOn) per CRE52 (in force 2023-01-01): RC
+  unmargined and margined (TH + MTA - NICA floor), multiplier with its 5% floor, asset
+  class add-ons summed. Rates: hedging set per currency, three maturity buckets with
+  supervisory duration and the 1.4 and 0.6 cross terms. FX: per currency pair. Equity:
+  single-factor formula, index SF 20% and correlation 80%.
+- Maturity factor sqrt(min(M, 1)) unmargined, 1.5 sqrt(MPOR / 250) margined with the
+  10-business-day floor. Margined EAD capped at the unmargined EAD (CRE52.2).
+- Mapping: swaps delta +1 payer, -1 receiver; FX forwards at EUR notional x spot; the SPY
+  call as an index option, supervisory delta with the forward and the 75% Table 2 vol.
+- Compared with 1.4 x EEPE from the simulation per netting set, per trade and per asset
+  class. Variants: no-offset rate formula, A1 across the 5-year bucket edge, MPoR 20 days,
+  alpha 1 for a US commercial end-user (12 CFR 217.132(c)(5)(iv)).
+
 ## 4. Data and data quality
 
 ### 4.1 Sources ([notes](docs/notes/data.md))
@@ -325,6 +340,8 @@ the model was dropped or changed.
 | 20 | SFT close-out: collateral frozen for a 5-business-day MPoR, no liquidation cost, notes priced on the Treasury curve, repo rate = Treasury short rate | Exposure is the MPoR move beyond the margin buffer; EPE is 2.2x at 10 days and 4.1x at 20 days for S1 | Understates if close-out is slow or costly | Sweep in RESULTS.md; a liquidation cost would act as a smaller haircut |
 | 21 | SFTs: one-year horizon with constant terms, SPY dividends inside the MPoR ignored (about 0.02% of the position), no wrong-way risk between counterparty and collateral | Small for Treasury collateral | Understates for equity collateral from an equity fund | Note |
 | 22 | SPY given the 20% main index equity haircut by look-through (CRE22.49 gives a fund the highest haircut of what it can hold) | E* for S1 and S3 | None if look-through is allowed; 30% haircut otherwise | Note |
+| 23 | SA-CCR comparator 1.4 x EEPE uses the current calibration only, no stressed EPE and no CVA deduction (12 CFR 217.132(d)(2)) | The IMM-style EAD is lower than a full IMM EAD would be | Overstates the SA-CCR / IMM ratio | Note; stress testing is module 12 |
+| 24 | SA-CCR time parameters in calendar years (CRE52.31); the US rule counts business days / 250 | None on this book: no trade is near a bucket edge under one convention and not the other | None | Note |
 
 ## 6. Validation
 
@@ -357,10 +374,10 @@ been performed.
 
 ### 6.2 Implementation testing
 
-229 tests, all passing (`make test`). They check properties, not only that the code runs.
+245 tests, all passing (`make test`). They check properties, not only that the code runs.
 CI runs lint and the full suite on Python 3.11 and 3.12 on every push, then reruns the
 pipeline from the snapshot and compares the published exposure, CVA, product,
-attribution, assumption-study and SFT tables (relative tolerance 1e-6).
+attribution, assumption-study, SFT and SA-CCR tables (relative tolerance 1e-6).
 
 | Area | Key checks | Base-run result |
 |---|---|---|
@@ -373,6 +390,7 @@ attribution, assumption-study and SFT tables (relative tolerance 1e-6).
 | CVA (9) | Zero without exposure; constant-EE closed forms; monotone in spread and LGD; CS01 matches the analytic derivative; pathwise mean equals the profile formula | All pass |
 | Attribution (15) | Contributions add up on every path and for every metric; without a band each equals a finite-difference derivative; incremental CVA of a small trade equals its first-dollar CVA; first-dollar <= incremental <= standalone | All pass; three planted errors caught |
 | Assumption study (7, plus 2 curve) | Hazard-held LGD scales CVA exactly; a curve shift moves PV by its DV01; re-struck trades are at market; MPoR raises collateralized CVA; paired standard errors; PCHIP reprices and removes the 20Y jump | All pass; a planted seed change caught |
+| SA-CCR (16) | BCBS 279 example 1 (EAD 569) and the rate part of example 5 (add-on 123) reproduced; SD, MF, MPOR floors, option delta, bucket edges, aggregation formulas, multiplier, both RC formulas and the margined cap by hand; hedging set add-on never above the trades alone (200 random books) | All pass |
 | Securities financing (32) | Zero vol with 100%+ collateral gives zero exposure; zero vol with 98% gives the exact shortfall; coupon add-back removes coupon spikes; SPY vs cash EE matches a Black closed form; the note is a discounted martingale; EPE monotone in vol, MPoR, maturity, haircut and correlation; CRE22.46, 22.59 and 22.65 by hand | All pass; the zero-vol test found missing coupon interest (about $2,500 at 100% collateral), fixed |
 
 **Single-seed martingale results.** On the base seed, discounted FX shows a max abs z of
@@ -408,7 +426,12 @@ Done in v1:
   about 43% annual volatility at 99% over 10 days, against 15.9% calibrated. For the
   netted S1+S2, CRE22.65 lowers E* by 41% and the model lowers EPE by 76%.
 
-Planned for Phase 2: SA-CCR EAD against 1.4 x EEPE.
+- SA-CCR (section 3.9) against 1.4 x EEPE: 4.16x for A uncollateralized, 2.84x for A
+  under its CSA, 2.44x for B. Trade by trade 1.71x to 2.62x. The supervisory factors equal
+  the one-year EEPE of an at-the-money trade at stressed vols (SF = 0.266 sigma: FX 15%,
+  equity index 75%, rates 188 bp normal) against 6.6%, 15.9% and 84 to 93 bp here. Within
+  rates both approaches net about the same (81.6% and 82.7%); SA-CCR then adds the asset
+  classes, which the simulation diversifies (41% lower than the class sum).
 
 ### 6.5 Findings and open items
 
@@ -424,6 +447,8 @@ Planned for Phase 2: SA-CCR EAD against 1.4 x EEPE.
 | F8 | The curve regime moves CVA more than any modelling choice: on the 2021 curve (re-struck) A's uncollateralized CVA is +41% and B's -24%, from forward-curve drift and higher discount factors | Market state, not a choice; documented |
 | F9 | SFT exposure grows faster than the square root of the MPoR when collateral exceeds the value lent (S1: 2.2x at 10 days, 4.1x at 20); at 100% collateral it follows the square root (1.40x, 1.95x) | Expected (out-of-the-money option on the MPoR move); documented |
 | F10 | The 2% haircut on the 10Y note covers more than 97.5% of weekly moves (peak PFE 97.5% is 0), while 102% cash against SPY leaves 18% of paths short at close-out | Haircut levels, not model error; documented |
+| F11 | SA-CCR has a cliff at the 5-year bucket edge: A1 ends 5.0027 years out and offsets the 10Y receiver in bucket 3. Two days shorter, A's EAD would be 21% higher (9.58mm against 7.91mm) | Feature of the standard; documented |
+| F12 | 86 of the 680 simulation times duplicate another time to within 1e-10 years: t - MPoR lands on an earlier weekly date and rounding to 10 decimals leaves the two apart. The extra steps have zero length, so results are unaffected, but the grid has 594 distinct dates, not 680 | Open: dedupe with a tolerance at the next recalibration (it changes the random stream, so all numbers move by Monte Carlo noise) |
 
 ## 7. Ongoing monitoring plan
 
@@ -444,7 +469,7 @@ the change log. Red stops use of the affected output until resolved.
 | Change in each correlation vs calibrated | Monthly | < 0.2 | 0.2 to 0.4 | > 0.4 | Rates/FX sign matters for FX forwards |
 | PFE backtest, Basel traffic light | Quarterly | Green zone | Yellow zone | Red zone | Phase 2 |
 | CI reproduce step | Each push | Pass | n/a | Fail | Tables must match the snapshot run |
-| Runtime of the base run | Each run | < 2 min | 2 to 5 min | > 5 min | Target 2 min; full run about 55 s |
+| Runtime of the base run | Each run | < 2 min | 2 to 5 min | > 5 min | Target 2 min; full run about 65 s |
 
 Recalibration is annual or when a red or repeated amber appears on a drift metric. Each
 recalibration writes a new market parameters file with its own provenance hashes, and the
@@ -462,7 +487,8 @@ change is logged in section 8.
 | 1.0 | 2026-12-06 | Unilateral CVA, CS01, curve shifts; RESULTS.md, README and this document; CI reproduce step | `7ede2c8` |
 | 1.1 | 2026-12-06 | Euler attribution of EPE, EEPE and CVA to trades; incremental CVA of proposed trades | `c4216af` |
 | 1.2 | 2026-12-06 | Assumption study (interpolation, curve level, curve date, MPoR, LGD); PCHIP par interpolation option in the bootstrap | `0ac9ad5` |
-| 1.3 | 2026-12-06 | Securities financing netting sets (repo, securities lending) with the Basel comprehensive-approach benchmark and sensitivity sweeps | this release |
+| 1.3 | 2026-12-06 | Securities financing netting sets (repo, securities lending) with the Basel comprehensive-approach benchmark and sensitivity sweeps | `a021297` |
+| 1.4 | 2026-12-06 | SA-CCR EAD (CRE52) for the derivatives netting sets, compared with 1.4 x EEPE by netting set, trade and asset class | this release |
 
-Planned for Phase 2: SA-CCR benchmark, supervisory stress scenario, PFE and VaR
-backtests, monitoring report, ML surrogate pricer.
+Planned for Phase 2: supervisory stress scenario, PFE and VaR backtests, monitoring
+report, ML surrogate pricer.

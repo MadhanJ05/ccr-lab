@@ -1,5 +1,5 @@
 """Run stages: fetch, load (with data quality), curve, calibrate, models, products, exposure,
-cva, attribution, assumptions, sft.
+cva, attribution, assumptions, sft, saccr.
 
 Each stage reads the config, writes its outputs under ``reports/`` and returns its main
 result so tests and notebooks can use it directly.
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -938,6 +939,91 @@ def stage_sft(cfg: dict[str, Any], curve_res: BootstrapResult | None = None) -> 
     return run
 
 
+def subset_eepe(
+    pf: Portfolio, values: dict[str, np.ndarray], sc: Scenarios, exposure_times: np.ndarray
+) -> Callable[[Sequence[str]], float]:
+    """A function giving the uncollateralized EEPE of any set of trades netted together.
+
+    The horizon is the longest maturity in the set, so EEPE runs over min(1 year, that
+    maturity). Used for each trade alone and for each asset class of a netting set.
+    """
+    disc = sc.discount()[:, [sc.index(t) for t in exposure_times]]
+    maturity = {t.trade_id: t.maturity for ns in pf.netting_sets.values() for t in ns.trades}
+
+    def eepe(trade_ids: Sequence[str]) -> float:
+        v = sum(values[i] for i in trade_ids)
+        e = exposure_paths(v, sc.times, exposure_times)
+        horizon = max(maturity[i] for i in trade_ids)
+        return build_profile(
+            "subset", "uncollateralized", e, exposure_times, disc, horizon, sc.antithetic
+        ).eepe
+
+    return eepe
+
+
+def stage_saccr(
+    cfg: dict[str, Any],
+    curve_res: BootstrapResult | None = None,
+    sc: Scenarios | None = None,
+    products: tuple[Portfolio, pd.DataFrame, dict[str, np.ndarray]] | None = None,
+    exposure: pd.DataFrame | None = None,
+) -> Any:
+    """SA-CCR EAD per netting set against 1.4 x EEPE, trade detail and variants."""
+    from ccr.saccr.run import run_saccr
+
+    curve_res = curve_res or stage_curve(cfg)
+    sc = sc or stage_models(cfg, curve_res)
+    products = products or stage_products(cfg, curve_res, sc)
+    if exposure is None:
+        _, exposure = stage_exposure(cfg, curve_res, sc, products)
+    pf, table, values = products
+    csas = load_csa_map(cfg)
+    _, ex_times = simulation_grid(cfg, pf, csas)
+    run = run_saccr(
+        cfg.get("saccr", {}),
+        pf,
+        Market.from_scenarios(sc),
+        dict(zip(table["trade_id"], table["pv_t0"], strict=True)),
+        {name: netting_set_csa(csas, ns.csa) for name, ns in pf.netting_sets.items()},
+        {(r.netting_set, r.basis): float(r.eepe) for r in exposure.itertuples()},
+        subset_eepe(pf, values, sc, ex_times),
+    )
+    tables = reports_dir(cfg, "tables")
+    run.summary.to_csv(tables / "saccr_summary.csv", index=False, float_format="%.10g")
+    run.trades.to_csv(tables / "saccr_trades.csv", index=False, float_format="%.10g")
+    run.variants.to_csv(tables / "saccr_variants.csv", index=False, float_format="%.10g")
+    run.classes.to_csv(tables / "saccr_classes.csv", index=False, float_format="%.10g")
+    con = store.connect(resolve_path(cfg, "duckdb"))
+    try:
+        store.write_table(con, "saccr_summary", run.summary)
+        store.write_table(con, "saccr_trades", run.trades)
+    finally:
+        con.close()
+    plots.plot_saccr(
+        run.summary,
+        run.trades,
+        curve_res.valuation_date,
+        sc.n_paths,
+        reports_dir(cfg, "figures") / "saccr.png",
+    )
+    for r in run.summary.itertuples():
+        log.info(
+            "SA-CCR %s %-16s RC %9.0f AddOn IR %9.0f FX %9.0f EQ %9.0f mult %.3f EAD %10.0f; "
+            "1.4 x EEPE %10.0f; ratio %.2f",
+            r.netting_set,
+            r.basis,
+            r.rc,
+            r.addon_ir,
+            r.addon_fx,
+            r.addon_eq,
+            r.multiplier,
+            r.ead,
+            r.ead_imm,
+            r.ratio,
+        )
+    return run
+
+
 def stage_all(cfg: dict[str, Any]) -> None:
     """Every offline stage, in order, then RESULTS.md and the README blocks."""
     from ccr import report
@@ -959,7 +1045,7 @@ def stage_all(cfg: dict[str, Any]) -> None:
     lap("models")
     prod = stage_products(cfg, res, sc)
     lap("products")
-    stage_exposure(cfg, res, sc, prod)
+    _, exposure = stage_exposure(cfg, res, sc, prod)
     lap("exposure")
     stage_cva(cfg, res, sc, prod)
     lap("cva")
@@ -969,6 +1055,8 @@ def stage_all(cfg: dict[str, Any]) -> None:
     lap("assumptions")
     stage_sft(cfg, res)
     lap("sft")
+    stage_saccr(cfg, res, sc, prod, exposure)
+    lap("saccr")
     times.append(("total", time.perf_counter() - t_start))
     pd.DataFrame(times, columns=["stage", "seconds"]).to_csv(
         reports_dir(cfg, "tables") / "run_timings.csv", index=False, float_format="%.1f"

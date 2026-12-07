@@ -12,6 +12,7 @@
 #   make attribution  Euler attribution to trades, incremental CVA of proposed trades
 #   make assumptions  discounting and valuation assumption study
 #   make sft       securities financing exposure, Basel E* benchmark, sweeps
+#   make saccr     SA-CCR EAD against 1.4 x EEPE
 #   make test      run the test suite
 #   make lint      ruff lint and format check
 #   make run       run every offline stage from the snapshot
@@ -21,7 +22,7 @@ PYTHON ?= .venv/bin/python
 CONFIG ?= config/base.yaml
 UV := $(shell command -v uv 2>/dev/null)
 
-.PHONY: install data load curve calibrate models products exposure cva attribution assumptions sft test lint format run all clean
+.PHONY: install data load curve calibrate models products exposure cva attribution assumptions sft saccr test lint format run all clean
 
 install:
 ifdef UV
@@ -66,6 +67,9 @@ assumptions:
 
 sft:
 	$(PYTHON) -m ccr sft --config $(CONFIG)
+
+saccr:
+	$(PYTHON) -m ccr saccr --config $(CONFIG)
 
 test:
 	$(PYTHON) -m pytest -q --junitxml=reports/junit.xml
