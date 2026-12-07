@@ -469,3 +469,94 @@ def plot_assumptions(table, valuation_date, n_paths: int, path: Path) -> Path:
         )
         fig.tight_layout()
         return save(fig, path)
+
+
+def plot_sft(profiles, sweeps, valuation_date, n_paths: int, path: Path) -> Path:
+    """Securities financing: EE profiles, then EPE against one input at a time.
+
+    Colour = netting set (S1, S2, S3, the netted pair), the same in every panel. Each sweep
+    panel shows EPE (the one-year average EE) and rings the base point.
+    """
+    names = list(dict.fromkeys(profiles["netting_set"]))
+    colors = {n: SERIES[i % len(SERIES)] for i, n in enumerate(names)}
+
+    def sweep_panel(ax, sweep: str, x_of, xlabel: str, title: str) -> None:
+        sel = sweeps[sweeps["sweep"] == sweep]
+        for tid, g in sel.groupby("netting_set", sort=False):
+            g = g.assign(x=x_of(g)).sort_values("x")
+            ax.plot(g["x"], g["epe"] / 1e3, color=colors[tid], marker="o", ms=4, lw=1.4, label=tid)
+            b = g[g["is_base"]]
+            ax.plot(b["x"], b["epe"] / 1e3, "o", ms=10, mfc="none", mec=INK_2, mew=1.0)
+            last = g.iloc[-1]
+            ax.annotate(
+                tid,
+                (last["x"], last["epe"] / 1e3),
+                xytext=(5, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8.5,
+                color=INK_2,
+            )
+        ax.set_title(title, fontsize=10)
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel("EPE, USD thousands")
+        ax.set_ylim(bottom=0)
+
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(2, 3, figsize=(13.5, 7.6))
+        ax = axes[0, 0]
+        for name in names:
+            g = profiles[profiles["netting_set"] == name]
+            ax.plot(g["t"], g["ee"] / 1e3, color=colors[name], lw=1.4, label=name)
+        ax.set_title("EE by netting set", fontsize=10)
+        ax.set_xlabel("Horizon (years)")
+        ax.set_ylabel("EE, USD thousands")
+        ax.set_ylim(bottom=0)
+        ax.legend(loc="upper center", ncol=len(names), bbox_to_anchor=(0.5, 1.0))
+        ax.set_ylim(0, ax.get_ylim()[1] * 1.25)
+
+        sweep_panel(
+            axes[0, 1], "mpor_business_days", lambda g: g["value"], "MPoR (business days)",
+            "EPE vs margin period of risk",
+        )  # fmt: skip
+        sweep_panel(
+            axes[0, 2], "margin", lambda g: 100 * g["margin"], "Collateral per USD lent (%)",
+            "S1: EPE vs cash collateral level",
+        )  # fmt: skip
+        sel = sweeps[sweeps["sweep"] == "haircut"]
+        if len(sel):
+            sweep_panel(
+                axes[1, 0], "haircut", lambda g: 100 * g["value"], "Repo haircut (%)",
+                "S2: EPE vs haircut on the 10Y note",
+            )  # fmt: skip
+        sweep_panel(
+            axes[1, 1], "collateral_maturity", lambda g: g["value"],
+            "Treasury collateral maturity (years)", "S2: EPE vs collateral volatility (maturity)",
+        )  # fmt: skip
+        sweep_panel(
+            axes[1, 2], "rates_equity_corr", lambda g: g["rho_lent_collateral"],
+            "Correlation of SPY and 10Y note returns over the MPoR",
+            "S3: EPE vs lent-collateral correlation",
+        )  # fmt: skip
+        vol = sweeps[sweeps["sweep"] == "equity_vol"]
+        if len(vol):
+            ins = axes[0, 2].inset_axes([0.55, 0.5, 0.42, 0.42])
+            x, y = 100 * vol["value"], vol["epe"] / 1e3
+            ins.plot(x, y, color=colors["S1"], marker="o", ms=3, lw=1.2)
+            b = vol["is_base"].to_numpy()
+            ins.plot(x[b], y[b], "o", ms=8, mfc="none", mec=INK_2, mew=1.0)
+            ins.set_title("S1: EPE vs SPY vol (%)", fontsize=8, loc="left", fontweight="normal")
+            ins.tick_params(labelsize=7)
+            ins.set_ylim(bottom=0)
+        fig.suptitle(
+            f"Securities financing, {n_paths:,} paths from {valuation_date:%Y-%m-%d}, 1-year "
+            "horizon, daily remargining, classical MPoR (base 5 business days). Rings mark the "
+            "base terms. Sweeps change one input; trade-term sweeps reuse the base paths.",
+            x=0.01,
+            ha="left",
+            fontsize=9,
+            color=INK_2,
+            y=0.0,
+        )
+        fig.tight_layout()
+        return save(fig, path)

@@ -4,12 +4,14 @@ A Python engine for the core work of a bank counterparty credit risk team. It bu
 Treasury zero curve from market data, simulates USD rates (Hull-White), EUR/USD and SPY
 jointly, and prices a portfolio of swaps, FX forwards and equity options on every path.
 From those paths it computes EE, PFE, EPE and EEPE per netting set, with netting and a
-variation margin CSA, and unilateral CVA from market credit spreads. Market data is real
+variation margin CSA, and unilateral CVA from market credit spreads. It also measures
+repo and securities lending exposure against haircuts and the Basel comprehensive
+approach. Market data is real
 (FRED, Yahoo Finance) and frozen in a snapshot, trades are synthetic, and `make all`
 regenerates every number and figure below.
 
-**Status:** Phase 1 (core engine) complete. Phase 2 in progress: exposure attribution
-and the assumption study done; securities financing, SA-CCR, stress testing, backtesting
+**Status:** Phase 1 (core engine) complete. Phase 2 in progress: exposure attribution,
+the assumption study and securities financing done; SA-CCR, stress testing, backtesting
 and ML surrogate next.
 
 ![Exposure profiles](reports/figures/exposure_profiles.png)
@@ -62,6 +64,15 @@ What stands out:
 
 ![Assumption study](reports/figures/assumptions.png)
 
+- Securities financing: what matters is the margin buffer against the move over the
+  5-day close-out. A 2% haircut on a 10Y note is 2.2 weekly standard deviations, so EPE
+  is $3.8k on $100mm. 102% cash against SPY is 0.9, so EPE is $222k. Exposure grows
+  faster than the square root of the MPoR once there is a buffer. Basel's comprehensive
+  approach gives 3.5x to 4.4x the model's 99% PFE: its 20% equity haircut implies about
+  43% volatility.
+
+![Securities financing](reports/figures/sft.png)
+
 ## Methodology
 
 | Step | Method | Notes |
@@ -74,6 +85,7 @@ What stands out:
 | CVA | LGD x sum of discounted EE x default probability, flat hazard from ICE BofA OAS (credit triangle), CS01, curve shifts | [cva](docs/notes/cva.md) |
 | Attribution | Euler allocation of EE, EPE, EEPE and CVA to trades (collateral split pro rata under the CSA), incremental and first-dollar CVA of proposed trades | [attribution](docs/notes/attribution.md) |
 | Assumptions | PV, EEPE, peak PFE and CVA under other curve interpolations, curve levels and dates, MPoRs and LGDs, one change at a time on common random numbers | [assumptions](docs/notes/assumptions.md) |
+| Securities financing | Repo and securities lending with daily remargining and a 5-day MPoR, Treasury collateral repriced on the paths, Basel comprehensive approach (CRE22) benchmark, haircut, volatility, correlation and MPoR sweeps | [sft](docs/notes/sft.md) |
 
 Model documentation in the structure of SR 11-7 (purpose, methodology, data,
 assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
@@ -81,7 +93,7 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 ## Validation
 
 <!-- validation:start -->
-- 197 tests: 197 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
+- 229 tests: 229 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
 - Curve: the 11 Treasury inputs reprice to within 7.4e-12 bp.
 - Hull-White martingale test: E[D(0,t) P(t,T)] = P(0,T) within 1.21 standard errors over 2,291 (t, T) pairs.
 - Discounted FX and SPY are martingales: max |z| 2.58 and 2.14 over 679 dates; 2.15 and 1.92 pooled over 20 more seeds (200,000 paths).
@@ -90,6 +102,7 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 - CVA: zero without exposure, matches the constant-EE closed form, CS01 matches the analytic derivative.
 - Attribution: trade contributions add up to EE, EPE, EEPE and CVA on every path; without an H + MTA band each contribution equals the derivative in the trade's size; the incremental CVA of a small trade equals its first-dollar CVA.
 - Assumption study: each row changes one input; LGD with the hazard held scales CVA exactly; a curve shift moves PV by its DV01; re-struck trades are at market; rows on the base paths have paired standard errors.
+- Securities financing: zero volatility with full collateral gives zero exposure (to 1e-12 of notional, coupons inside the MPoR included); SPY lent against cash matches a Black closed form; EPE rises with volatility, MPoR and collateral maturity and falls with collateral level and lent-collateral correlation; Basel E* checked by hand against CRE22.46 and CRE22.65.
 <!-- validation:end -->
 
 Every module's tests prove a property (repricing, martingales, closed forms, limiting
@@ -122,6 +135,8 @@ takes about a minute on a laptop.
   curves, flat in maturity.
 - **Collateral.** Classical MPoR model, cash VM only, no initial margin. Payment spikes
   drive the collateralized peak PFE.
+- **Securities financing.** One-year horizon with constant terms, repo rate equal to the
+  Treasury short rate, no liquidation cost at close-out, no SFT CVA.
 - **CVA.** Unilateral, no wrong-way risk, fixed LGD.
 - **Portfolio.** Synthetic, all trades new and at market on the valuation date, no
   business-day adjustment.
@@ -151,7 +166,7 @@ under their own terms.
 config/        run configuration, portfolio, CSA terms, market parameters file
 data/snapshot/ frozen market data with a hashed manifest
 sql/           report queries run against DuckDB
-src/ccr/       data/ curves/ models/ products/ exposure/ collateral/ cva/ attribution/
+src/ccr/       data/ curves/ models/ products/ exposure/ collateral/ (CSA, SFTs) cva/ attribution/
                pipeline.py (stages), assumptions.py (study), report.py (RESULTS.md),
                plots.py, cli.py
 tests/         pytest suite

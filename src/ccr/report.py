@@ -79,6 +79,8 @@ def collect(cfg: dict[str, Any]) -> dict[str, Any]:
         else None,
         "incremental": read("incremental_cva") if (t / "incremental_cva.csv").exists() else None,
         "study": read("assumption_study") if (t / "assumption_study.csv").exists() else None,
+        "sft": read("sft_summary") if (t / "sft_summary.csv").exists() else None,
+        "sft_sweeps": read("sft_sweeps") if (t / "sft_sweeps.csv").exists() else None,
         "tests": test_summary(resolve_path(cfg, "reports") / "junit.xml"),
     }
 
@@ -261,6 +263,86 @@ def assumptions_section(d: dict[str, Any]) -> str | None:
     )
 
 
+SWEEP_LABELS = {
+    "mpor_business_days": ("MPoR (business days)", lambda v: f"{v:g}"),
+    "haircut": ("Repo haircut", lambda v: f"{100 * v:g}%"),
+    "margin": ("Cash collateral per USD lent", lambda v: f"{100 * v:g}%"),
+    "collateral_maturity": ("Treasury collateral maturity", lambda v: f"{v:g}Y"),
+    "equity_vol": ("SPY volatility", lambda v: f"{100 * v:.1f}%"),
+    "rates_equity_corr": ("Input rho(rates, SPY)", lambda v: f"{v:+.2f}"),
+}
+
+
+def sft_section(d: dict[str, Any]) -> str | None:
+    """Phase 2, module 10: SFT exposure, the Basel E* benchmark and the sweeps."""
+    sm, sw = d.get("sft"), d.get("sft_sweeps")
+    if sm is None or sw is None:
+        return None
+    lines = [
+        "| SFT | Terms | EPE (SE) | EEPE | Peak PFE 97.5% | Peak PFE 99% | Basel E* | 1.4 x EEPE |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for _, r in sm.iterrows():
+        lines.append(
+            f"| {r['netting_set']} | {r['description']} | {_usd(r['epe'])} ({_se(r['epe_se'])}) "
+            f"| {_usd(r['eepe'])} | {_usd(r['peak_pfe_97_5'])} | {_usd(r['peak_pfe_99'])} "
+            f"| {_usd(r['e_star'])} | {_usd(r['ead_1_4_eepe'])} |"
+        )
+    sweep_lines = ["| Input | SFT | Values | EPE (USD) |", "|---|---|---|---|"]
+    for (name, tid), g in sw.groupby(["sweep", "netting_set"], sort=False):
+        label, fmt = SWEEP_LABELS[name]
+        g = g.sort_values("value")
+        vals = " / ".join(
+            f"**{fmt(v)}**" if b else fmt(v) for v, b in zip(g["value"], g["is_base"], strict=True)
+        )
+        epes = " / ".join(
+            f"**{_usd(e)}**" if b else _usd(e) for e, b in zip(g["epe"], g["is_base"], strict=True)
+        )
+        sweep_lines.append(f"| {label} | {tid} | {vals} | {epes} |")
+    corr = sw[sw["sweep"] == "rates_equity_corr"].sort_values("rho_lent_collateral")
+    net = sm[sm["netting_set"].str.contains("+", regex=False)]
+    bullets = []
+    if len(net):
+        r = net.iloc[0]
+        parts = r["netting_set"].split("+")
+        alone = sm[sm["netting_set"].isin(parts)]
+        bullets.append(
+            f"- Netting {r['netting_set']}: EPE {_usd(r['epe'])} against "
+            f"{_usd(alone['epe'].sum())} standalone, a {_pct(r['netting_benefit'])} netting "
+            f"benefit. Basel E* (CRE22.65) {_usd(r['e_star'])} against "
+            f"{_usd(alone['e_star'].sum())} standalone "
+            f"({_pct(1 - r['e_star'] / alone['e_star'].sum())} lower)."
+        )
+    if len(corr):
+        lo, hi = corr.iloc[0], corr.iloc[-1]
+        bullets.append(
+            f"- S3 EPE falls from {_usd(lo['epe'])} to {_usd(hi['epe'])} as the simulated "
+            f"correlation of SPY and 10Y note returns over the MPoR goes from "
+            f"{lo['rho_lent_collateral']:+.2f} to {hi['rho_lent_collateral']:+.2f}."
+        )
+    single = sm[~sm["netting_set"].str.contains("+", regex=False)]
+    ratio = ", ".join(
+        f"{r['netting_set']} {r['e_star'] / r['peak_pfe_99']:.1f}x"
+        for _, r in single.iterrows()
+        if r["peak_pfe_99"] > 0
+    )
+    bullets.append(f"- Basel E* over the model's peak 99% PFE: {ratio}.")
+    return (
+        "### Securities financing\n\n"
+        "Each SFT is its own netting set; S1+S2 is the contrast with both under one master "
+        "agreement. Daily remargining to the stated collateral level, then a 5-business-day "
+        "classical MPoR. One-year horizon, weekly dates. Basel E* is the comprehensive approach "
+        "with supervisory haircuts scaled to the 5-day repo-style holding period. USD. "
+        "Discussion: [docs/notes/sft.md](docs/notes/sft.md).\n\n"
+        + "\n".join(lines)
+        + "\n\n"
+        + "\n".join(bullets)
+        + "\n\nSensitivities, one input at a time (base in bold). Trade-term rows reuse the "
+        "base paths; volatility and correlation rows re-simulate with the same seed.\n\n"
+        + "\n".join(sweep_lines)
+    )
+
+
 def validation_lines(d: dict[str, Any]) -> list[str]:
     mart, ln, po, pr = d["mart"], d["lognormal"], d["pooled"], d["products"]
     n = d["tests"]
@@ -308,6 +390,17 @@ def validation_lines(d: dict[str, Any]) -> list[str]:
             if d.get("study") is not None
             else []
         ),
+        *(
+            [
+                "- Securities financing: zero volatility with full collateral gives zero "
+                "exposure (to 1e-12 of notional, coupons inside the MPoR included); SPY lent "
+                "against cash matches a Black closed form; EPE rises with volatility, MPoR "
+                "and collateral maturity and falls with collateral level and lent-collateral "
+                "correlation; Basel E* checked by hand against CRE22.46 and CRE22.65."
+            ]
+            if d.get("sft") is not None
+            else []
+        ),
     ]
 
 
@@ -321,7 +414,7 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
         f"{float(timings.loc[timings['stage'] == 'total', 'seconds'].iloc[0]):.0f} s for the "
         "full `run` (load, curve, models with the 20-seed pooled check, products, exposure "
         "with the convergence runs, CVA with two curve-shift runs, attribution, assumption "
-        "study)"
+        "study, securities financing)"
         if timings is not None
         else "not recorded"
     )
@@ -383,7 +476,7 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
             f"{pr['z_t0'].abs().max():.2f}"
         ),
     }
-    sections = [attribution_section(d), assumptions_section(d)]
+    sections = [attribution_section(d), assumptions_section(d), sft_section(d)]
     phase2 = "\n\n".join(x for x in sections if x) or "Not started."
     body = f"""# Results
 

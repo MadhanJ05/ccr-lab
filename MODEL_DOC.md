@@ -1,6 +1,7 @@
 # Model documentation: ccr-lab counterparty credit risk engine
 
-Version 1.2 (Phase 1, exposure attribution, assumption study), 2026-12-06. Valuation date of the base
+Version 1.3 (Phase 1, exposure attribution, assumption study, securities financing),
+2026-12-06. Valuation date of the base
 run: 2026-11-23.
 
 This document follows the structure that US supervisory guidance on model risk management
@@ -25,8 +26,9 @@ formulas, worked examples and test lists in more detail.
 
 ## 1. Model purpose and intended use
 
-**Purpose.** The model measures counterparty credit risk on OTC derivatives. For each
-netting set it produces:
+**Purpose.** The model measures counterparty credit risk on OTC derivatives and on
+securities financing transactions (repo and securities lending). For each netting set it
+produces:
 
 - exposure profiles: expected exposure (EE), discounted EE and potential future exposure
   (PFE at 95% and 97.5%) on a time grid out to the last maturity
@@ -46,6 +48,7 @@ of netting and collateral can be read off directly.
 | CVA estimate | CVA, CS01, rate sensitivity | Indicative only, see below |
 | Netting and collateral analysis | Netting benefit, collateral reduction | Same paths for every basis |
 | Risk drivers and new-trade CVA | Euler contributions to EPE, EEPE and CVA; incremental CVA | Under a CSA with an MTA the split is a convention |
+| SFT haircut and margin analysis | SFT EPE and PFE against haircut, MPoR, collateral type and correlation; Basel comprehensive-approach E* | Exposure only, no SFT CVA |
 
 **Not intended for.**
 
@@ -81,7 +84,17 @@ at the money.
 | A | Hedge fund | ICE BofA BBB OAS | Two-way VM, threshold 0, MTA $250k, MPoR 10 business days | 5Y payer $100mm, 10Y receiver $50mm, 2Y payer $75mm, 1Y buy EUR $50mm, 6M SPY call on $20mm |
 | B | Corporate | ICE BofA single-A OAS | None | 7Y receiver $80mm, 2Y sell EUR $30mm |
 
-**Out of scope in v1.** Securities financing (Phase 2), multi-currency rates, basis
+**Securities financing (`config/base.yaml`, section `sft`).** Each SFT is its own netting
+set, daily remargined, with a 5-business-day MPoR. The bank is the lender in all three.
+
+| Netting set | Type | Bank lends | Collateral held | Terms |
+|---|---|---|---|---|
+| S1 | Securities lending | $100mm SPY | Cash | 102% |
+| S2 | Reverse repo | $100mm cash | 10Y Treasury note (par, new issue) | 2% haircut |
+| S3 | Securities lending | $100mm SPY | 10Y Treasury note | 102% |
+| S1+S2 | Contrast: S1 and S2 under one master netting agreement | | | |
+
+**Out of scope.** Multi-currency rates, basis
 between discount and projection curves, credit derivatives, exotic or path-dependent
 products, initial margin, wrong-way risk, own-default adjustment (DVA).
 
@@ -216,6 +229,23 @@ MPoR of 5, 10 and 20 business days, and LGD 40% (hazard re-implied from the spre
 held). Rows on the base grid reuse the base random numbers, so their changes have paired
 standard errors. Results are in section 5 and RESULTS.md.
 
+### 3.8 Securities financing ([notes](docs/notes/sft.md))
+
+- Classical MPoR with two moving legs. Owed to the bank: N u_L(t). Collateral units are set
+  at the last margin call, t - MPoR, to m times the value owed, then frozen:
+  held(t) = m N u_L(t - M) u_C(t) / u_C(t - M). E(t) = max(owed - held, 0). A repo haircut
+  h is m = 1 / (1 - h).
+- Unit values on the Phase 1 paths: cash is the bank account (repo rate = simulated
+  short rate), SPY the simulated price, Treasury notes are par semiannual notes repriced
+  with Hull-White zero-coupon bonds. Coupons paid inside the MPoR stay with the bank and
+  are added back with overnight interest; coupon dates are on the grid.
+- Weekly grid to a one-year horizon, plus every t - MPoR. Basel EPE and EEPE over the year.
+- Benchmark: Basel comprehensive approach E* (CRE22.46 for one SFT, CRE22.65 for a netting
+  set), supervisory haircuts from CRE22.49 scaled to the 5-day repo-style holding period
+  (CRE22.57, CRE22.59).
+- Sweeps, one input at a time: haircut, cash collateral level, collateral maturity, SPY
+  volatility, rates-equity correlation (hence SPY-note correlation), MPoR.
+
 ## 4. Data and data quality
 
 ### 4.1 Sources ([notes](docs/notes/data.md))
@@ -282,7 +312,7 @@ the model was dropped or changed.
 | 7 | Correlations are a 3-year average | Regime changes not captured; rates/FX sign drives FX forward exposure | Either | Monitor drift |
 | 8 | Classical MPoR collateral model | Payment spikes inside the MPoR drive collateralized peak PFE (7.10mm at 1.04Y, the 1Y FX forward settling) and lift EEPE through the running maximum | Conservative near payments | Note; the advanced model of Andersen, Pykhtin and Sokol is a possible extension |
 | 9 | H + MTA treated as one band of under-collateralization | Collateral lags by up to H + MTA | Conservative | Note |
-| 10 | Cash VM only: no initial margin, no securities collateral, no haircuts | Collateralized exposure higher than with IM | Conservative | Phase 2 covers haircuts for SFTs |
+| 10 | Derivatives: cash VM only, no initial margin, no securities collateral | Collateralized exposure higher than with IM | Conservative | Securities collateral with haircuts is modelled for SFTs (section 3.8) |
 | 11 | Business days as 7/5 calendar days, no holiday calendar in the MPoR | MPoR is 14 calendar days everywhere | Negligible | Note |
 | 12 | Rating-index OAS as CDS proxy, flat in maturity | CVA level depends on the CDS-bond basis and on the proxy choice | Either | Stated in use limits |
 | 13 | Credit triangle, fixed LGD 60% | No recovery uncertainty; CVA moves with LGD through the hazard | Small under spread-implied hazard | Study: LGD 40% moves CVA by -2% to -5% with the hazard re-implied, -33% with it held |
@@ -292,6 +322,9 @@ the model was dropped or changed.
 | 17 | PFE as an empirical quantile of 10,000 paths | Peak PFE 97.5% rests on about 250 tail paths and is noisier than EE | Noise | Monitor standard error |
 | 18 | Collateralized attribution splits collateral pro rata to trade values on the collateral date | With the $250k MTA the split is not the derivative; A1's CVA contribution is -1,905 by the split and +1,659 by the derivative | Convention | Both reported; ranking checked under both |
 | 19 | MPoR of 10 business days (the floor for daily-margined OTC netting sets) | Collateralized CVA -21.5% at 5 days, +36.9% at 20 days; the largest effect of any modelling choice on netting set A | Either | Study row (e); 20 days applies to large or illiquid netting sets |
+| 20 | SFT close-out: collateral frozen for a 5-business-day MPoR, no liquidation cost, notes priced on the Treasury curve, repo rate = Treasury short rate | Exposure is the MPoR move beyond the margin buffer; EPE is 2.2x at 10 days and 4.1x at 20 days for S1 | Understates if close-out is slow or costly | Sweep in RESULTS.md; a liquidation cost would act as a smaller haircut |
+| 21 | SFTs: one-year horizon with constant terms, SPY dividends inside the MPoR ignored (about 0.02% of the position), no wrong-way risk between counterparty and collateral | Small for Treasury collateral | Understates for equity collateral from an equity fund | Note |
+| 22 | SPY given the 20% main index equity haircut by look-through (CRE22.49 gives a fund the highest haircut of what it can hold) | E* for S1 and S3 | None if look-through is allowed; 30% haircut otherwise | Note |
 
 ## 6. Validation
 
@@ -324,11 +357,10 @@ been performed.
 
 ### 6.2 Implementation testing
 
-197 tests, all passing (`make test`). They check properties, not only that the code runs.
+229 tests, all passing (`make test`). They check properties, not only that the code runs.
 CI runs lint and the full suite on Python 3.11 and 3.12 on every push, then reruns the
-pipeline from the snapshot and compares the published exposure, CVA, product and
-attribution tables
-(relative tolerance 1e-6).
+pipeline from the snapshot and compares the published exposure, CVA, product,
+attribution, assumption-study and SFT tables (relative tolerance 1e-6).
 
 | Area | Key checks | Base-run result |
 |---|---|---|
@@ -341,6 +373,7 @@ attribution tables
 | CVA (9) | Zero without exposure; constant-EE closed forms; monotone in spread and LGD; CS01 matches the analytic derivative; pathwise mean equals the profile formula | All pass |
 | Attribution (15) | Contributions add up on every path and for every metric; without a band each equals a finite-difference derivative; incremental CVA of a small trade equals its first-dollar CVA; first-dollar <= incremental <= standalone | All pass; three planted errors caught |
 | Assumption study (7, plus 2 curve) | Hazard-held LGD scales CVA exactly; a curve shift moves PV by its DV01; re-struck trades are at market; MPoR raises collateralized CVA; paired standard errors; PCHIP reprices and removes the 20Y jump | All pass; a planted seed change caught |
+| Securities financing (32) | Zero vol with 100%+ collateral gives zero exposure; zero vol with 98% gives the exact shortfall; coupon add-back removes coupon spikes; SPY vs cash EE matches a Black closed form; the note is a discounted martingale; EPE monotone in vol, MPoR, maturity, haircut and correlation; CRE22.46, 22.59 and 22.65 by hand | All pass; the zero-vol test found missing coupon interest (about $2,500 at 100% collateral), fixed |
 
 **Single-seed martingale results.** On the base seed, discounted FX shows a max abs z of
 2.58 over 679 dates. Across 20 further seeds the single-seed max ranged from 1.31 to 3.98.
@@ -370,6 +403,10 @@ Done in v1:
 - Assumption study (section 3.7): interpolation is immaterial for this book (at most
   0.12% of CVA); the MPoR (collateralized) and the valuation curve of booked trades
   (uncollateralized) matter most.
+- SFTs against the Basel comprehensive approach (section 3.8): E* is 3.5x (S1), 4.4x (S2)
+  and 3.7x (S3) the model's peak 99% PFE. The 20% supervisory equity haircut implies
+  about 43% annual volatility at 99% over 10 days, against 15.9% calibrated. For the
+  netted S1+S2, CRE22.65 lowers E* by 41% and the model lowers EPE by 76%.
 
 Planned for Phase 2: SA-CCR EAD against 1.4 x EEPE.
 
@@ -385,6 +422,8 @@ Planned for Phase 2: SA-CCR EAD against 1.4 x EEPE.
 | F6 | Under the CSA, per-trade attribution for the offsetting swaps A1 and A2 depends on the collateral split (A1 changes sign). The ranking does not. | Limitation 18; documented |
 | F7 | Euler shares are not removal effects: A2 has 109% of A's uncollateralized CVA, but unwinding it cuts CVA by 21% | Expected (CVA is convex in trade size); documented |
 | F8 | The curve regime moves CVA more than any modelling choice: on the 2021 curve (re-struck) A's uncollateralized CVA is +41% and B's -24%, from forward-curve drift and higher discount factors | Market state, not a choice; documented |
+| F9 | SFT exposure grows faster than the square root of the MPoR when collateral exceeds the value lent (S1: 2.2x at 10 days, 4.1x at 20); at 100% collateral it follows the square root (1.40x, 1.95x) | Expected (out-of-the-money option on the MPoR move); documented |
+| F10 | The 2% haircut on the 10Y note covers more than 97.5% of weekly moves (peak PFE 97.5% is 0), while 102% cash against SPY leaves 18% of paths short at close-out | Haircut levels, not model error; documented |
 
 ## 7. Ongoing monitoring plan
 
@@ -405,7 +444,7 @@ the change log. Red stops use of the affected output until resolved.
 | Change in each correlation vs calibrated | Monthly | < 0.2 | 0.2 to 0.4 | > 0.4 | Rates/FX sign matters for FX forwards |
 | PFE backtest, Basel traffic light | Quarterly | Green zone | Yellow zone | Red zone | Phase 2 |
 | CI reproduce step | Each push | Pass | n/a | Fail | Tables must match the snapshot run |
-| Runtime of the base run | Each run | < 2 min | 2 to 5 min | > 5 min | Target 2 min; full run about 50 s |
+| Runtime of the base run | Each run | < 2 min | 2 to 5 min | > 5 min | Target 2 min; full run about 55 s |
 
 Recalibration is annual or when a red or repeated amber appears on a drift metric. Each
 recalibration writes a new market parameters file with its own provenance hashes, and the
@@ -422,8 +461,8 @@ change is logged in section 8.
 | 0.5 | 2026-12-06 | Exposure engine, classical MPoR collateral, Basel metrics; weekly grid to maturity in place of the suggested weekly/monthly grid (section 6.1) | `248a738` |
 | 1.0 | 2026-12-06 | Unilateral CVA, CS01, curve shifts; RESULTS.md, README and this document; CI reproduce step | `7ede2c8` |
 | 1.1 | 2026-12-06 | Euler attribution of EPE, EEPE and CVA to trades; incremental CVA of proposed trades | `c4216af` |
-| 1.2 | 2026-12-06 | Assumption study (interpolation, curve level, curve date, MPoR, LGD); PCHIP par interpolation option in the bootstrap | this release |
+| 1.2 | 2026-12-06 | Assumption study (interpolation, curve level, curve date, MPoR, LGD); PCHIP par interpolation option in the bootstrap | `0ac9ad5` |
+| 1.3 | 2026-12-06 | Securities financing netting sets (repo, securities lending) with the Basel comprehensive-approach benchmark and sensitivity sweeps | this release |
 
-Planned for Phase 2: securities financing
-netting set, SA-CCR benchmark, supervisory stress scenario, PFE and VaR backtests,
-monitoring report, ML surrogate pricer.
+Planned for Phase 2: SA-CCR benchmark, supervisory stress scenario, PFE and VaR
+backtests, monitoring report, ML surrogate pricer.

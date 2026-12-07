@@ -163,3 +163,26 @@ assumptions:
   curve_date: "2021-11-23"            # low-rate regime, 5 years earlier; trades re-struck
   mpor_business_days: [5, 10, 20]     # collateralized netting set only
   lgd: [0.4]                          # with the hazard re-implied, and with it held
+
+sft:
+  # Securities financing netting sets (repo and securities lending), each its own netting
+  # set, plus one netted contrast. The bank's side: "lent" is what the bank gives, the
+  # counterparty posts the collateral. Daily remargining, classical MPoR at default.
+  # Assets: cash, SPY, UST<n>Y (par semiannual Treasury note maturing in n years).
+  horizon_years: 1.0
+  mpor_business_days: 5          # repo-style close-out, as the CRE22.57 holding period
+  trades:
+    - {id: S1, type: securities_lending, lent: SPY, collateral: cash, notional: 100000000, margin: 1.02,
+       description: "lend $100mm of SPY against 102% cash collateral"}
+    - {id: S2, type: reverse_repo, lent: cash, collateral: UST10Y, notional: 100000000, haircut: 0.02,
+       description: "lend $100mm cash against a 10Y Treasury note, 2% haircut"}
+    - {id: S3, type: securities_lending, lent: SPY, collateral: UST10Y, notional: 100000000, margin: 1.02,
+       description: "lend $100mm of SPY against a 10Y Treasury note at 102%"}
+  netted: [S1, S2]               # contrast: both under one cross-product master agreement
+  sweeps:
+    haircut: {trade: S2, values: [0.0, 0.01, 0.02, 0.03, 0.04, 0.06]}
+    margin: {trade: S1, values: [1.0, 1.02, 1.05, 1.10]}
+    collateral_maturity: {trade: S2, values: [2, 5, 10, 30]}
+    equity_vol_scale: {trade: S1, values: [0.5, 1.0, 1.5, 2.0]}
+    rates_equity_corr: {trade: S3, values: [-0.9, -0.6, -0.3, 0.0, 0.3, 0.6, 0.9]}
+    mpor_business_days: {trades: [S1, S2, S3], values: [5, 10, 20]}

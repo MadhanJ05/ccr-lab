@@ -1,5 +1,5 @@
 """Run stages: fetch, load (with data quality), curve, calibrate, models, products, exposure,
-cva, attribution.
+cva, attribution, assumptions, sft.
 
 Each stage reads the config, writes its outputs under ``reports/`` and returns its main
 result so tests and notebooks can use it directly.
@@ -888,6 +888,56 @@ def stage_assumptions(
     return table
 
 
+def stage_sft(cfg: dict[str, Any], curve_res: BootstrapResult | None = None) -> Any:
+    """Securities financing netting sets: exposure, Basel E* benchmark and sweeps."""
+    from ccr.collateral import sft
+
+    curve_res = curve_res or stage_curve(cfg)
+    market = build_market(cfg, curve_res)
+    scfg = cfg["simulation"]
+    run = sft.run_sft(
+        cfg["sft"],
+        market.model,
+        market.fx,
+        market.eq,
+        market.corr,
+        curve_res.valuation_date,
+        int(scfg["n_paths"]),
+        int(cfg["seed"]),
+        bool(scfg["antithetic"]),
+    )
+    tables = reports_dir(cfg, "tables")
+    run.summary.to_csv(tables / "sft_summary.csv", index=False, float_format="%.10g")
+    run.profiles.to_csv(tables / "sft_profiles.csv", index=False, float_format="%.6g")
+    run.sweeps.to_csv(tables / "sft_sweeps.csv", index=False, float_format="%.10g")
+    con = store.connect(resolve_path(cfg, "duckdb"))
+    try:
+        store.write_table(con, "sft_summary", run.summary)
+        store.write_table(con, "sft_sweeps", run.sweeps)
+    finally:
+        con.close()
+    plots.plot_sft(
+        run.profiles,
+        run.sweeps,
+        curve_res.valuation_date,
+        int(scfg["n_paths"]),
+        reports_dir(cfg, "figures") / "sft.png",
+    )
+    for _, r in run.summary.iterrows():
+        log.info(
+            "SFT %-6s EPE %9.0f (SE %.0f), EEPE %9.0f, peak PFE 97.5%% %10.0f, 99%% %10.0f, "
+            "Basel E* %10.0f",
+            r["netting_set"],
+            r["epe"],
+            r["epe_se"],
+            r["eepe"],
+            r["peak_pfe_97_5"],
+            r["peak_pfe_99"],
+            r["e_star"],
+        )
+    return run
+
+
 def stage_all(cfg: dict[str, Any]) -> None:
     """Every offline stage, in order, then RESULTS.md and the README blocks."""
     from ccr import report
@@ -917,6 +967,8 @@ def stage_all(cfg: dict[str, Any]) -> None:
     lap("attribution")
     stage_assumptions(cfg, res, sc, prod)
     lap("assumptions")
+    stage_sft(cfg, res)
+    lap("sft")
     times.append(("total", time.perf_counter() - t_start))
     pd.DataFrame(times, columns=["stage", "seconds"]).to_csv(
         reports_dir(cfg, "tables") / "run_timings.csv", index=False, float_format="%.1f"
