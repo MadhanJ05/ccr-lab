@@ -28,14 +28,19 @@ iniconfig==2.3.1
     # via pytest
 kiwisolver==1.5.1
     # via matplotlib
+lightgbm==4.7.0
+    # via ccr (pyproject.toml)
 lxml==6.2.1
     # via yfinance
 matplotlib==3.11.2
     # via ccr (pyproject.toml)
+narwhals==2.30.0
+    # via lightgbm
 numpy==2.4.6
     # via
     #   ccr (pyproject.toml)
     #   contourpy
+    #   lightgbm
     #   matplotlib
     #   pandas
     #   scipy
@@ -79,7 +84,9 @@ requests==2.34.2
 ruff==0.17.6
     # via ccr (pyproject.toml)
 scipy==1.17.1
-    # via ccr (pyproject.toml)
+    # via
+    #   ccr (pyproject.toml)
+    #   lightgbm
 soupsieve==2.10
     # via beautifulsoup4
 typing-extensions==4.16.0

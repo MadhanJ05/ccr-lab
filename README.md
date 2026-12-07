@@ -8,14 +8,15 @@ variation margin CSA, and unilateral CVA from market credit spreads. It also mea
 repo and securities lending exposure against haircuts and the Basel comprehensive
 approach, benchmarks its EEPE against the Basel standardised EAD (SA-CCR), stresses the
 book under the Fed's supervisory severely adverse scenario, backtests its PFE and VaR
-against 14 years of market history, and reports monitoring metrics against thresholds.
-Market data is real
+against 14 years of market history, reports monitoring metrics against thresholds, and
+tests machine-learning surrogates for the pricers against full repricing. Market data is
+real
 (FRED, Yahoo Finance) and frozen in a snapshot, trades are synthetic, and `make all`
 regenerates every number and figure below.
 
-**Status:** Phase 1 (core engine) complete. Phase 2 in progress: exposure attribution,
-the assumption study, securities financing, the SA-CCR benchmark, the stress test,
-backtesting and monitoring done; the ML surrogate next.
+**Status:** Phase 1 (core engine) and Phase 2 (attribution, assumption study,
+securities financing, SA-CCR, stress test, backtesting and monitoring, ML surrogates)
+complete.
 
 ![Exposure profiles](reports/figures/exposure_profiles.png)
 
@@ -106,6 +107,16 @@ What stands out:
 
 ![Backtests](reports/figures/backtest.png)
 
+- ML surrogates: a cubic polynomial per date, fitted to 5,000 training paths, reproduces
+  EE within 0.59% of peak for A, 1.08% under its CSA and 0.00% for B, the same size as
+  the Monte Carlo error of EE itself (0.56% to 1.21%). Its misses sit in the SPY option's last three months, where
+  the payoff kink is not a cubic; LightGBM per date handles that (0.11% to 0.25%). The
+  Longstaff-Schwartz regression on cash flows needs no pricer but 20,000 paths for 1.5%
+  to 1.8%. None of them saves time here: the closed-form pricers cost 0.26 microseconds a
+  value, and the surrogates only pay off once a pricer is 1.3 to 47 times slower.
+
+![ML surrogates](reports/figures/ml_surrogate.png)
+
 ## Methodology
 
 | Step | Method | Notes |
@@ -122,6 +133,7 @@ What stands out:
 | Stress test | Fed 2026 supervisory severely adverse scenario: Treasury yields to the curve, BBB spread to hazard rates, equity index to SPY, USD per euro to EUR/USD; every quarter as an instantaneous shock on common random numbers; factor split | [stress](docs/notes/stress.md) |
 | Backtesting | PFE backtest with point-in-time recalibration on every start date, the book struck at market and revalued on the actual market a month later; Kupiec, Christoffersen, Basel traffic light; overlapping-window analysis; historical VaR and ES with full revaluation | [backtest](docs/notes/backtest.md) |
 | Monitoring | 18 metrics (Monte Carlo error, model checks, backtest zones, vol and correlation drift, data quality, run time), each green, amber or red against thresholds in config | [backtest](docs/notes/backtest.md#monitoring) |
+| ML surrogates | Netting-set value learned from the state at each date (Hull-White x, current fixing, log EUR/USD, log SPY): polynomial and LightGBM per date, one LightGBM model across dates, and the Longstaff-Schwartz regression on discounted cash flows; run through the exposure engine and compared with full repricing on the same paths | [ml](docs/notes/ml.md) |
 | SA-CCR | Basel CRE52 EAD (RC, multiplier, rate buckets, FX and equity add-ons, margined maturity factor and cap) against 1.4 x EEPE by netting set, trade and asset class; BCBS 279 worked examples reproduced | [saccr](docs/notes/saccr.md) |
 
 Model documentation in the structure of SR 11-7 (purpose, methodology, data,
@@ -130,7 +142,7 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 ## Validation
 
 <!-- validation:start -->
-- 279 tests: 279 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
+- 291 tests: 291 passed, 0 skipped, 0 failed (one more test, a live data download, runs only with `pytest -m network`).
 - Curve: the 11 Treasury inputs reprice to within 7.4e-12 bp.
 - Hull-White martingale test: E[D(0,t) P(t,T)] = P(0,T) within 1.21 standard errors over 2,291 (t, T) pairs.
 - Discounted FX and SPY are martingales: max |z| 2.58 and 2.14 over 679 dates; 2.15 and 1.92 pooled over 20 more seeds (200,000 paths).
@@ -144,6 +156,7 @@ assumptions, validation, monitoring): [MODEL_DOC.md](MODEL_DOC.md).
 - Stress: the scenario files parse to the published values and each fault type is caught; a quarter equal to the jump-off reproduces the base run exactly; a credit-only shock leaves exposure unchanged and raises CVA; a parallel curve shock moves every par yield by the shock and still reprices.
 - Backtests: Kupiec and Christoffersen statistics match the binomial likelihood ratios; the traffic light reproduces the Basel 1996 table; revaluation on a realized market equals the pathwise pricer on simulated states to 1e-12; point-in-time calibration ignores later data and reproduces the base calibration on the valuation date; with i.i.d. moves the historical VaR is exceeded at the expected rate.
 - Monitoring: every metric is green on clean inputs, and each injected fault (Monte Carlo error, a red backtest, a vol or correlation shift, data errors, a stale feed) turns its own metric red and no other.
+- ML surrogates: a cubic is recovered exactly out of sample; x and the current fixing reproduce a swap's value to 5e-8 of notional; discounted future cash flows are unbiased labels of the value on every date; one LightGBM bin per date puts value steps on the right date; LightGBM fits are deterministic; exact predictions give zero error.
 <!-- validation:end -->
 
 Every module's tests prove a property (repricing, martingales, closed forms, limiting
@@ -154,7 +167,7 @@ the published tables.
 ## How to run
 
 ```bash
-make install   # .venv with pinned dependencies (Python 3.11+)
+make install   # .venv with pinned dependencies (Python 3.11+; on macOS LightGBM also needs `brew install libomp`)
 make test      # all tests
 make all       # lint, tests, every stage from the snapshot, RESULTS.md and this README's tables
 ```
@@ -164,7 +177,7 @@ the committed market parameters file. `make data` downloads the licensed series 
 after which `make calibrate` regenerates the parameters file byte for byte. The backtests
 and the monitoring report read daily SPY prices, so `make all` runs them only when the
 licensed files are present and otherwise keeps their committed tables. The full run takes
-about two minutes on a laptop, the Phase 1 stages about 30 seconds.
+about three and a half minutes on a laptop, the Phase 1 stages about 30 seconds.
 
 ## Limitations
 
@@ -190,6 +203,9 @@ about two minutes on a laptop, the Phase 1 stages about 30 seconds.
 - **Backtests.** A hypothetical portfolio (the book re-struck each month), a 1-month
   horizon only, no backtest of the collateral model, and no vol re-marking. 250 days of
   VaR backtest has little power.
+- **ML surrogates.** A prototype trained on the base run's own model; LightGBM settings
+  chosen by hand; timings from one run on one machine. No reported number outside its
+  own section uses a surrogate.
 - **CVA.** Unilateral, no wrong-way risk, fixed LGD.
 - **Portfolio.** Synthetic, all trades new and at market on the valuation date, no
   business-day adjustment.
@@ -227,6 +243,7 @@ sql/           report queries run against DuckDB
 src/ccr/       data/ curves/ models/ products/ exposure/ collateral/ (CSA, SFTs) cva/ attribution/
                saccr/ (CRE52 and the product mapping) stress/ (Fed scenario mapping and runs)
                backtest/ (PFE and VaR backtests) monitoring/ (monitoring report)
+               ml/ (surrogate pricers and the cash-flow regression)
                pipeline.py (stages), assumptions.py (study), report.py (RESULTS.md),
                plots.py, cli.py
 tests/         pytest suite

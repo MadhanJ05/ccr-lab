@@ -1,8 +1,8 @@
 # Model documentation: ccr-lab counterparty credit risk engine
 
-Version 1.6 (Phase 1, exposure attribution, assumption study, securities financing,
-SA-CCR benchmark, supervisory stress test, backtesting and monitoring), 2026-12-06. Valuation date of the base
-run: 2026-11-23.
+Version 1.7 (Phase 1, exposure attribution, assumption study, securities financing,
+SA-CCR benchmark, supervisory stress test, backtesting and monitoring, ML surrogate
+prototype), 2026-12-06. Valuation date of the base run: 2026-11-23.
 
 This document follows the structure that US supervisory guidance on model risk management
 (SR 11-7) expects of bank model documentation. It describes what the model is for, how it
@@ -51,6 +51,7 @@ of netting and collateral can be read off directly.
 | Stress testing | PV, EEPE, peak PFE and CVA under the Fed supervisory severely adverse scenario, split by factor | Instantaneous shocks to market levels; model parameters unchanged |
 | SFT haircut and margin analysis | SFT EPE and PFE against haircut, MPoR, collateral type and correlation; Basel comprehensive-approach E* | Exposure only, no SFT CVA |
 | Model performance evidence | PFE backtest (1 month, 97.5%), historical VaR and ES backtest, monitoring report | Hypothetical portfolio; see section 6.3 |
+| Surrogate pricer prototype | EE, PFE, EEPE and CVA from surrogate values, against full repricing | Research only; no other reported number uses a surrogate |
 
 **Not intended for.**
 
@@ -297,6 +298,21 @@ standard errors. Results are in section 5 and RESULTS.md.
   market.
 - Monitoring report: 18 metrics with thresholds in config (section 7).
 
+### 3.12 ML surrogate pricers ([notes](docs/notes/ml.md))
+
+- Prototype. A surrogate maps the simulation state at a grid date (Hull-White x, the
+  fixing of the running swap period, log EUR/USD, log SPY; each only while a trade that
+  depends on it is alive) to the netting-set value. The state is sufficient: the pricers
+  are functions of it.
+- Methods: least-squares polynomial of degree 3 per date; LightGBM per date (linear
+  leaves); one LightGBM model for all dates with t as an input (one bin per date, target
+  standardized per date); and the Longstaff-Schwartz regression of discounted future cash
+  flows on the same polynomial, which needs no pricer.
+- Training data come from an independent simulation (5,000 paths; 20,000 as well for the
+  cash-flow regression). The surrogate values replace the pricers on the 10,000 base
+  paths; the exposure engine, the CSA and CVA run unchanged and are compared with full
+  repricing on the same paths, so Monte Carlo noise cancels.
+
 ## 4. Data and data quality
 
 ### 4.1 Sources ([notes](docs/notes/data.md))
@@ -396,6 +412,9 @@ the model was dropped or changed.
 | 30 | PFE backtest at a 1-month horizon only; collateral (MPoR) not backtested | No direct evidence for long horizons or the collateralized exposure | Unknown | Note; pooled long-horizon tests are an extension |
 | 31 | Backtests use the flat EUR rate of the valuation date and the start date's vols for revaluation | FX drift off by up to 0.25% of spot a month in 2014-2022; no vega P&L | Small | Note |
 | 32 | Historical VaR: equal weights over 500 days, no volatility scaling, no vol or spread scenarios | VaR reacts slowly to regime changes; currently held up by the April 2025 and November 2024 moves | Either | Note |
+| 33 | Surrogates trained on the base run's model and parameters | A market move or recalibration needs a retrain | Not applicable | Prototype only |
+| 34 | Polynomial surrogate: one generic basis (all monomials up to degree 3) | Misses the call's payoff kink in its last three months; EEPE for A under its CSA 1.7% low | Understates near option expiry | Note; a payoff basis function would fix it |
+| 35 | LightGBM settings chosen by hand on this book; timings from one run on one machine | Accuracy and speed would move with tuning, hardware and implementation | Either | Note |
 
 ## 6. Validation
 
@@ -428,10 +447,12 @@ been performed.
 
 ### 6.2 Implementation testing
 
-279 tests, all passing (`make test`). They check properties, not only that the code runs.
+291 tests, all passing (`make test`). They check properties, not only that the code runs.
 CI runs lint and the full suite on Python 3.11 and 3.12 on every push, then reruns the
 pipeline from the snapshot and compares the published exposure, CVA, product,
-attribution, assumption-study, SFT, SA-CCR and stress tables (relative tolerance 1e-6).
+attribution, assumption-study, SFT, SA-CCR and stress tables (relative tolerance 1e-6),
+and the polynomial and cash-flow rows of the ML accuracy table (LightGBM fits are
+deterministic on one platform but not bit-identical across platforms).
 The backtest and monitoring tables need the licensed SPY history and are regenerated only
 where it is present; two backtest tests check them against it.
 
@@ -449,6 +470,7 @@ where it is present; two backtest tests check them against it.
 | SA-CCR (16) | BCBS 279 example 1 (EAD 569) and the rate part of example 5 (add-on 123) reproduced; SD, MF, MPOR floors, option delta, bucket edges, aggregation formulas, multiplier, both RC formulas and the margined cap by hand; hedging set add-on never above the trades alone (200 random books) | All pass |
 | Stress (12) | Scenario files parse to the published values; a renamed column, missing quarter, blank or out-of-range value, edited file and missing manifest entry are each refused; jump-off matches the Fed's historical files; curve shock interpolation; zero shock reproduces base exactly; parallel shock reprices; credit-only shock leaves exposure unchanged | All pass |
 | Backtesting and monitoring (22) | Kupiec and Christoffersen against the binomial likelihood ratios and by hand; Basel 1996 traffic-light table reproduced; empirical VaR and ES exact on a known sample; revaluation equals the pathwise pricer on simulated states (1e-12) and `price_t0` at t = 0; point-in-time calibration ignores later data; historical VaR exceeded at the expected rate under i.i.d. moves; each injected monitoring fault turns only its own metric red | All pass (two real-data tests skip without the licensed files) |
+| ML surrogates (12) | A cubic recovered exactly out of sample; x and the fixing reproduce a swap to 5e-8 of notional; discounted future cash flows unbiased for the value on every date (max abs z < 4) and at time 0 (within 3 SE); one LightGBM bin per date puts value steps on the right date (1 wrong date against 26 with default bins); LightGBM deterministic; exact predictions give zero error; break-even cost by hand | All pass |
 | Securities financing (32) | Zero vol with 100%+ collateral gives zero exposure; zero vol with 98% gives the exact shortfall; coupon add-back removes coupon spikes; SPY vs cash EE matches a Black closed form; the note is a discounted martingale; EPE monotone in vol, MPoR, maturity, haircut and correlation; CRE22.46, 22.59 and 22.65 by hand | All pass; the zero-vol test found missing coupon interest (about $2,500 at 100% collateral), fixed |
 
 **Single-seed martingale results.** On the base seed, discounted FX shows a max abs z of
@@ -523,6 +545,13 @@ Done in v1:
   gain 16.5mm, its exposure rises 11.5x and its spread 4.8x. Peak PFE rises 31% (A
   uncollateralized), 113% (A collateralized) and 131% (B).
 
+- ML surrogates (section 3.12) against full repricing on the same 10,000 paths: largest
+  EE error 0.59% of peak (A uncollateralized), 1.08% (A under its CSA) and 0.00% (B) for
+  the per-date polynomial; 0.11% to 0.25% for per-date LightGBM; 0.55% to 0.81% for one
+  LightGBM model; 1.5% to 3.6% for the cash-flow regression. The Monte Carlo standard
+  error of EE itself is 0.56% to 1.21% of peak. CVA errors are within 0.3% except the
+  cash-flow regression under the CSA.
+
 ### 6.5 Findings and open items
 
 | # | Finding | Status |
@@ -541,6 +570,7 @@ Done in v1:
 | F12 | 86 of the 680 simulation times duplicate another time to within 1e-10 years: t - MPoR lands on an earlier weekly date and rounding to 10 decimals leaves the two apart. The extra steps have zero length, so results are unaffected, but the grid has 594 distinct dates, not 680 | Open: dedupe with a tolerance at the next recalibration (it changes the random stream, so all numbers move by Monte Carlo noise) |
 | F14 | One-factor Hull-White with a >= 0 cannot fit zero-rate vol that rises with maturity. In all 122 monthly backtest windows from January 2013 to February 2023 the fit sits at the bound (a = 1e-4) and the 10Y vol is 87% of historical (as low as 72%). Long swaps then exceed their 1-month PFE in both tails (realized spread 1.13 to 1.16 model standard deviations) and netting set B fails Kupiec at 5% (10 exceedances, p = 0.013), though not in the weekly subsamples (p 0.24 to 0.84). Since March 2023 the fit is within 3% at 2Y and 10Y | Open: monitored by the a-at-bound flag; remediation options (negative a, tenor-weighted fit, two-factor model) need a model change |
 | F15 | SPY outcomes sit above the model median on average (PIT mean 0.585, standardized mean +0.19 over 165 months): the risk-neutral drift r - q leaves out the equity risk premium. Tail counts are on target (4 and 4) | Expected for a risk-neutral-drift PFE model; documented |
+| F16 | Surrogates save no time on this book. The closed-form pricers cost 0.26 microseconds per value; the polynomial predicts 2.7x faster but loses end to end once it prices its own training paths (0.56x); LightGBM is slower even to predict (0.43x per date, 0.07x for one model). They pay off once the pricer is 1.3x to 47x slower, which lattice, PDE or nested Monte Carlo pricers are by orders of magnitude | Expected; documented |
 | F13 | Under the stress, A is 16mm out of the money to the bank, yet its collateralized EEPE nearly doubles (650k to 1.27mm) and peak PFE reaches 15.1mm. The bank's coupon payments and the FX settlement fall inside the MPoR while A holds collateral the bank posted against them. Mean EE at the 1Y settlement rises from 1.9mm to 10.1mm | Feature of the classical model with unsegregated VM (F1 under stress); documented |
 
 ## 7. Ongoing monitoring plan
@@ -588,6 +618,8 @@ change is logged in section 8.
 | 1.3 | 2026-12-06 | Securities financing netting sets (repo, securities lending) with the Basel comprehensive-approach benchmark and sensitivity sweeps | `a021297` |
 | 1.4 | 2026-12-06 | SA-CCR EAD (CRE52) for the derivatives netting sets, compared with 1.4 x EEPE by netting set, trade and asset class | `4e131f4` |
 | 1.5 | 2026-12-06 | Stress test with the Fed 2026 severely adverse scenario: data loader with hash checks, mapping to risk factors, every quarter as an instantaneous shock, factor split | `c06a8e3` |
-| 1.6 | 2026-12-06 | PFE backtest with point-in-time recalibration (monthly and overlapping weekly windows), historical VaR and ES backtest, monitoring report with thresholds; calibration refactored into a shared `estimate` (committed parameters unchanged) | this release |
+| 1.6 | 2026-12-06 | PFE backtest with point-in-time recalibration (monthly and overlapping weekly windows), historical VaR and ES backtest, monitoring report with thresholds; calibration refactored into a shared `estimate` (committed parameters unchanged) | `1936593` |
+| 1.7 | 2026-12-06 | ML surrogate prototype: polynomial and LightGBM surrogates and the Longstaff-Schwartz cash-flow regression in the exposure engine, against full repricing; LightGBM added as a dependency | this release |
 
-Planned for Phase 2: ML surrogate pricer.
+Phase 2 is complete. Possible Phase 3 work: wrong-way risk, bilateral CVA (DVA), a
+dashboard.

@@ -40,7 +40,7 @@ jobs:
           for f in exposure_summary cva products attribution_trades incremental_cva \
                    assumption_study sft_summary sft_sweeps saccr_summary saccr_trades \
                    saccr_variants saccr_classes stress_summary stress_quarters stress_factors \
-                   stress_scenario stress_spreads stress_profiles; do
+                   stress_scenario stress_spreads stress_profiles ml_accuracy; do
             cp reports/tables/$f.csv /tmp/published/
           done
           python -m ccr run --config config/base.yaml
@@ -61,5 +61,16 @@ jobs:
                   new[num].to_numpy(float), old[num].to_numpy(float), rtol=1e-6, atol=1e-4,
                   err_msg=f,
               )
+          # ML accuracy: polynomial and cash-flow rows only. LightGBM fits are deterministic on
+          # one platform but not bit-identical across platforms. Errors are fractions, so a
+          # tight absolute tolerance.
+          old = pd.read_csv("/tmp/published/ml_accuracy.csv")
+          new = pd.read_csv("reports/tables/ml_accuracy.csv")
+          keep = old["method"].isin(["poly", "amc"])
+          num = old.select_dtypes("number").columns
+          np.testing.assert_allclose(
+              new.loc[keep, num].to_numpy(float), old.loc[keep, num].to_numpy(float),
+              rtol=1e-6, atol=1e-8, err_msg="ml_accuracy.csv",
+          )
           print("published tables reproduced")
           EOF

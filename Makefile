@@ -14,6 +14,7 @@
 #   make sft       securities financing exposure, Basel E* benchmark, sweeps
 #   make saccr     SA-CCR EAD against 1.4 x EEPE
 #   make stress    Fed severely adverse scenario as instantaneous shocks
+#   make ml        surrogate pricers against full repricing (LightGBM; on macOS needs libomp)
 #   make backtest  PFE and VaR backtests and the monitoring report (needs `make data` first)
 #   make test      run the test suite
 #   make lint      ruff lint and format check
@@ -24,7 +25,7 @@ PYTHON ?= .venv/bin/python
 CONFIG ?= config/base.yaml
 UV := $(shell command -v uv 2>/dev/null)
 
-.PHONY: install data load curve calibrate models products exposure cva attribution assumptions sft saccr stress backtest test lint format run all clean
+.PHONY: install data load curve calibrate models products exposure cva attribution assumptions sft saccr stress ml backtest test lint format run all clean
 
 install:
 ifdef UV
@@ -75,6 +76,9 @@ saccr:
 
 stress:
 	$(PYTHON) -m ccr stress --config $(CONFIG)
+
+ml:
+	$(PYTHON) -m ccr ml --config $(CONFIG)
 
 backtest:
 	$(PYTHON) -m ccr backtest --config $(CONFIG)

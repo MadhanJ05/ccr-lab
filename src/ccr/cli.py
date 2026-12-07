@@ -15,6 +15,7 @@ Commands
     saccr   SA-CCR EAD per netting set against 1.4 x EEPE
     fetch-scenario  download the Fed stress scenario into the snapshot (needs internet)
     stress  Fed severely adverse scenario as instantaneous shocks
+    ml      surrogate pricers in the exposure engine against full repricing
     backtest  PFE and VaR backtests (needs the licensed data)
     monitor  monitoring report with green, amber and red thresholds (needs the licensed data)
     run     everything that runs offline from the snapshot (load, curve, ...)
@@ -47,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         ("saccr", "SA-CCR EAD against 1.4 x EEPE from the simulation"),
         ("fetch-scenario", "download the Fed stress scenario files (needs internet)"),
         ("stress", "Fed severely adverse scenario as instantaneous shocks"),
+        ("ml", "surrogate pricers in the exposure engine against full repricing"),
         ("backtest", "PFE and VaR backtests (needs the licensed data)"),
         ("monitor", "monitoring report as of the valuation date (needs the licensed data)"),
         ("run", "run every offline stage from the snapshot"),
@@ -119,6 +121,12 @@ def main(argv: list[str] | None = None) -> int:
         cols = ["scenario", "netting_set", "basis", "pv", "eepe", "peak_pfe_97_5", "cva", "pct_cva"]
         print(f"worst quarter: {run.worst_quarter}")
         print(run.summary[cols].to_string(index=False))
+    elif args.command == "ml":
+        run = pipeline.stage_ml(cfg)
+        cols = ["netting_set", "basis", "method", "n_train", "ee_error", "pfe_error", "cva_error"]
+        print(run.accuracy[cols].to_string(index=False))
+        cols = ["netting_set", "method", "n_train", "fit_s", "predict_s", "reprice_s"]
+        print(run.timings[cols].to_string(index=False))
     elif args.command == "backtest":
         bt = pipeline.stage_backtest(cfg)
         cols = ["frequency", "portfolio", "n", "expected", "x_hi", "kupiec_p_hi", "zone_hi"]

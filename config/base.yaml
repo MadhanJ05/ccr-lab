@@ -213,6 +213,26 @@ stress:
   restricted_files: [historic_domestic, historic_international]
   restricted_note: "Fed scenario history with ICE BofA yields and Dow Jones index levels. Not in git; run `python -m ccr fetch-scenario`."
 
+ml:
+  # Surrogate pricers in the exposure engine (module 14, a prototype: no reported number
+  # outside RESULTS.md's ML section uses them). Training paths come from an independent
+  # simulation on the production grid, seed = seed + train_seed_offset + n_train; errors
+  # are measured against full repricing on the production paths.
+  n_train_paths: 5000         # training paths for the surrogates fitted to exact values
+  train_seed_offset: 7919
+  poly_degree: 3              # full polynomial basis: C(k + 3, 3) terms for k features
+  # regression on discounted future cash flows (Longstaff-Schwartz): noisy labels, so it
+  # is also run with more training paths
+  amc_train_paths: [5000, 20000]
+  # thread counts are fixed so results do not depend on the machine; one thread is the
+  # fastest for the small per-date fits (5,000 rows)
+  lightgbm_node:              # one ensemble per grid date, linear models in the leaves
+    n_rounds: 100
+    params: {num_leaves: 7, learning_rate: 0.1, min_data_in_leaf: 20, linear_tree: true, num_threads: 1}
+  lightgbm_global:            # one ensemble for every date, t as an input
+    n_rounds: 300
+    params: {num_leaves: 63, learning_rate: 0.1, min_data_in_leaf: 100, linear_tree: true, linear_lambda: 0.0001, num_threads: 4}
+
 backtest:
   # PFE and VaR backtests (module 13). Both read daily SPY prices, which are licensed, so
   # they run only where the licensed files are present (`make data`); their tables are

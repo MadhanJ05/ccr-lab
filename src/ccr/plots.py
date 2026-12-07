@@ -865,3 +865,110 @@ def plot_backtest(
         a6.legend(loc="upper left", ncols=2)
         fig.tight_layout(h_pad=2.0)
         return save(fig, path)
+
+
+ML_LINES = {
+    ("poly", "exact values"): ("Polynomial per date", SERIES[0]),
+    ("lgbm_node", "exact values"): ("LightGBM per date", SERIES[1]),
+    ("lgbm_global", "exact values"): ("LightGBM, one model", SERIES[2]),
+}
+ML_STAGES = [
+    ("training paths", "#c2c2c2"),
+    ("fit", "#8f8f8f"),
+    ("predict on the base paths", "#4d4d4d"),
+]
+
+
+def _ml_error_panel(ax, profiles: pd.DataFrame, ns: str, basis: str, runs, title: str) -> None:
+    """Signed EE error of each surrogate against full repricing, % of peak EE."""
+    p = profiles[(profiles["netting_set"] == ns) & (profiles["basis"] == basis)]
+    exact = p[p["method"] == "full repricing"].set_index("t")["ee"]
+    peak = float(exact.max())
+    for method, n, label, color in runs:
+        q = p[(p["method"] == method) & (p["n_train"] == n)].set_index("t")["ee"]
+        ax.plot(q.index, 100 * (q - exact) / peak, color=color, lw=1.2, label=label)
+    ax.axhline(0.0, color=AXIS, lw=0.9)
+    ax.set_xlabel("years")
+    ax.set_ylabel("EE error, % of peak EE")
+    ax.set_title(title)
+    ax.legend(loc="upper right")
+
+
+def plot_ml(accuracy, timings, profiles, valuation_date, n_paths: int, path: Path) -> Path:
+    """Surrogate pricers against full repricing: EE error over time and runtime.
+
+    Top: netting set A, surrogates fitted to exact values, without and with the CSA.
+    Bottom left: regression on discounted cash flows (Longstaff-Schwartz) with two
+    training sizes. Bottom right: seconds for the whole portfolio, split into building the
+    training set, fitting and predicting, against full repricing of the base paths.
+    """
+    n_train = int(timings.loc[timings["method"] == "poly", "n_train"].iloc[0])
+    exact_runs = [(m, n_train, lab, c) for (m, _), (lab, c) in ML_LINES.items()]
+    amc_n = sorted(timings.loc[timings["method"] == "amc", "n_train"].unique())
+    amc_colors = [SERIES[3], SERIES[4], SERIES[6]]
+    amc_runs = [
+        ("amc", int(n), f"Cash flows, {int(n):,} paths", amc_colors[k]) for k, n in enumerate(amc_n)
+    ]
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(2, 2, figsize=(12.5, 8.2))
+        _ml_error_panel(axes[0, 0], profiles, "A", "uncollateralized", exact_runs,
+                        "A uncollateralized: surrogates fitted to exact values")  # fmt: skip
+        _ml_error_panel(axes[0, 1], profiles, "A", "collateralized", exact_runs,
+                        "A under its CSA: collateral from predicted V(t - MPoR)")  # fmt: skip
+        _ml_error_panel(axes[1, 0], profiles, "A", "uncollateralized", amc_runs,
+                        "A uncollateralized: regression on cash flows, no pricer")  # fmt: skip
+        lim = max(abs(v) for a in axes[0] for v in a.get_ylim())
+        for a in axes[0]:
+            a.set_ylim(-lim, lim)
+
+        ax = axes[1, 1]
+        tot = timings.groupby(["method", "n_train"], sort=False)[
+            ["train_sim_s", "train_labels_s", "fit_s", "predict_s"]
+        ].sum()
+        reprice = float(timings.drop_duplicates("netting_set")["reprice_s"].sum())
+        rows = [(m, n, lab) for m, n, lab, _ in exact_runs + amc_runs]
+        for y, (m, n, _) in enumerate(rows):
+            r = tot.loc[(m, n)]
+            parts = [r["train_sim_s"] + r["train_labels_s"], r["fit_s"], r["predict_s"]]
+            left = 0.0
+            for (lab, color), w in zip(ML_STAGES, parts, strict=True):
+                ax.barh(y, w, left=left, height=0.7, color=color, label=lab if y == 0 else None)
+                left += w
+            ax.annotate(
+                f"{left:.1f} s (predict {parts[2]:.1f} s)",
+                (left, y),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8,
+                color=INK_2,
+            )
+        ax.axvline(reprice, color=INK, lw=1.2, ls="--")
+        ax.annotate(
+            f"full repricing of the base paths: {reprice:.1f} s",
+            (reprice, -0.55),
+            xytext=(4, 0),
+            textcoords="offset points",
+            va="center",
+            fontsize=8,
+            color=INK,
+        )
+        ax.set_yticks(range(len(rows)), [lab for _, _, lab in rows])
+        ax.set_ylim(len(rows) - 0.2, -0.9)
+        ax.grid(axis="y", visible=False)
+        ax.set_xlim(0, float((tot.sum(axis=1)).max()) * 1.45)
+        ax.set_xlabel("seconds, both netting sets")
+        ax.set_title("Runtime against full repricing")
+        ax.legend(loc="lower right")
+        fig.suptitle(
+            f"Surrogate pricers in the exposure engine at {valuation_date:%Y-%m-%d}: "
+            f"errors against full repricing on the same {n_paths:,} paths (Monte Carlo noise "
+            "cancels). Training paths are an independent simulation.",
+            x=0.01,
+            ha="left",
+            fontsize=9,
+            color=INK_2,
+            y=0.0,
+        )
+        fig.tight_layout()
+        return save(fig, path)

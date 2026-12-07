@@ -16,4 +16,4 @@ asof,area,metric,description,value,unit,green,amber,status
 2026-11-23,Data quality,dq_errors,error exceptions on valuation inputs in the snapshot,0.0,count,<= 0,<= 0,green
 2026-11-23,Data quality,dq_warnings_recent,warnings on valuation inputs in the last 20 business days,1.0,count,<= 2,<= 5,green
 2026-11-23,Data quality,stale_feeds,valuation inputs older than their publication lag limit at snapshot time,0.0,count,<= 0,<= 1,green
-2026-11-23,Operations,runtime_phase1_s,"run time of the Phase 1 stages (load to CVA, 10,000 paths)",29.35854770799051,seconds,<= 120,<= 300,green
+2026-11-23,Operations,runtime_phase1_s,"run time of the Phase 1 stages (load to CVA, 10,000 paths)",24.497103000001516,seconds,<= 120,<= 300,green

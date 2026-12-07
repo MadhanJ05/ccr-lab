@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ccr.config import resolve_path
@@ -98,6 +99,8 @@ def collect(cfg: dict[str, Any]) -> dict[str, Any]:
                 "backtest_pfe_windows",
                 "backtest_var_summary",
                 "monitoring",
+                "ml_accuracy",
+                "ml_timings",
             )
         },
         "tests": test_summary(resolve_path(cfg, "reports") / "junit.xml"),
@@ -684,6 +687,137 @@ def monitoring_section(d: dict[str, Any]) -> str | None:
     )
 
 
+ML_LABELS = {
+    "poly": "Polynomial, one fit per date",
+    "lgbm_node": "LightGBM, one model per date",
+    "lgbm_global": "LightGBM, one model for all dates",
+    "amc": "Regression on cash flows",
+}
+ML_SETS = {
+    ("A", "uncollateralized"): "A uncollateralized",
+    ("A", "collateralized"): "A under its CSA",
+    ("B", "uncollateralized"): "B uncollateralized",
+}
+
+
+def _ml_label(method: str, n: int) -> str:
+    return f"{ML_LABELS[method]}, {n:,} paths" if method == "amc" else ML_LABELS[method]
+
+
+def _ml_runtime(tm: pd.DataFrame) -> tuple[pd.DataFrame, float]:
+    """Seconds per method for both netting sets, speedups and the break-even slowdown.
+
+    Break-even slowdown: how many times slower the pricer would have to be before the
+    surrogate, training included, costs less than full repricing. Full repricing costs
+    k R; the surrogate costs its overhead plus k R n_label / n_paths for labelling its
+    training paths (none for cash-flow labels). Equal at k = overhead / (R (1 - n_label /
+    n_paths)).
+    """
+    reprice = float(tm.drop_duplicates("netting_set")["reprice_s"].sum())
+    cols = ["train_sim_s", "train_labels_s", "fit_s", "predict_s"]
+    g = tm.groupby(["method", "n_train", "labels"], sort=False)[cols].sum().reset_index()
+    n_paths = int(tm["n_paths"].iloc[0])
+    g["total_s"] = g[cols].sum(axis=1)
+    cash = g["labels"] == "cash flows"
+    overhead = g["train_sim_s"] + g["fit_s"] + g["predict_s"] + cash * g["train_labels_s"]
+    n_label = np.where(cash, 0, g["n_train"])
+    g["breakeven_slowdown"] = overhead / (reprice * (1.0 - n_label / n_paths))
+    g["speedup_predict"] = reprice / g["predict_s"]
+    g["speedup_total"] = reprice / g["total_s"]
+    return g, reprice
+
+
+def ml_headline(d: dict[str, Any]) -> str | None:
+    """One line for the top of the ML section: best surrogate error and speed."""
+    acc, tm = d.get("ml_accuracy"), d.get("ml_timings")
+    if acc is None or tm is None:
+        return None
+    rt, reprice = _ml_runtime(tm)
+    p = acc[acc["method"] == "poly"].set_index(["netting_set", "basis"])
+    best = acc[acc["labels"] == "exact values"].groupby("method")["ee_error"].max().idxmin()
+    b = acc[acc["method"] == best]
+    r = rt[rt["method"] == "poly"].iloc[0]
+    rb = rt[rt["method"] == best].iloc[0]
+    worst_amc = acc[acc["method"] == "amc"].groupby("n_train")["ee_error"].max()
+    a_unc = p.loc[("A", "uncollateralized"), "ee_error"]
+    a_csa = p.loc[("A", "collateralized"), "ee_error"]
+    b_unc = p.loc[("B", "uncollateralized"), "ee_error"]
+    return (
+        f"Polynomial surrogate: largest EE error {_pct(a_unc, 2)} of peak EE for A "
+        f"uncollateralized, {_pct(a_csa, 2)} under the CSA, {_pct(b_unc, 2)} for B; "
+        f"prediction {r['speedup_predict']:.1f}x faster than full repricing "
+        f"({r['predict_s']:.2f} s against {reprice:.2f} s), {r['speedup_total']:.2f}x end to "
+        f"end with its training. Most accurate: {ML_LABELS[best]}, at most "
+        f"{_pct(b['ee_error'].max(), 2)} of peak EE, {1 / rb['speedup_predict']:.1f}x slower "
+        "to predict than full repricing. Regression on cash flows (no pricer), largest EE "
+        "error: "
+        + ", ".join(f"{_pct(e, 1)} with {n:,} training paths" for n, e in worst_amc.items())
+        + "."
+    )
+
+
+def ml_section(d: dict[str, Any]) -> str | None:
+    """Phase 2, module 14: surrogate pricers against full repricing."""
+    acc, tm = d.get("ml_accuracy"), d.get("ml_timings")
+    if acc is None or tm is None:
+        return None
+    rows = [
+        "| Exposure | Method | EE error | PFE 97.5% error | EEPE error | CVA error | Value RMSE |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    se = []
+    for (ns, basis), label in ML_SETS.items():
+        g = acc[(acc["netting_set"] == ns) & (acc["basis"] == basis)]
+        if g.empty:
+            continue
+        se.append(f"{_pct(float(g['ee_se'].iloc[0]), 2)} ({label})")
+        for r in g.itertuples():
+            rows.append(
+                f"| {label} | {_ml_label(r.method, int(r.n_train))} | {_pct(r.ee_error, 2)} "
+                f"| {_pct(r.pfe_error, 2)} | {100 * r.eepe_error:+.2f}% "
+                f"| {100 * r.cva_error:+.2f}% | {_pct(r.value_rmse, 1)} |"
+            )
+    rt, reprice = _ml_runtime(tm)
+    n_paths, n_grid = int(tm["n_paths"].iloc[0]), int(tm["n_grid"].iloc[0])
+    n_train = int(tm.loc[tm["method"] == "poly", "n_train"].iloc[0])
+    t_rows = [
+        "| Method | Training set (s) | Fit (s) | Predict (s) | Total (s) | Speedup, "
+        "prediction | Speedup, end to end | Pays off if the pricer is slower by |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rt.itertuples():
+        t_rows.append(
+            f"| {_ml_label(r.method, int(r.n_train))} | {r.train_sim_s + r.train_labels_s:.2f} "
+            f"| {r.fit_s:.2f} | {r.predict_s:.2f} | {r.total_s:.2f} | {r.speedup_predict:.2f}x "
+            f"| {r.speedup_total:.2f}x | {r.breakeven_slowdown:.1f}x |"
+        )
+    pricer_us = 1e6 * reprice / (n_paths * n_grid)
+    return (
+        "### ML surrogate pricers\n\n"
+        f"{ml_headline(d)}\n\n"
+        "Each surrogate learns the netting-set value from the state at a date (Hull-White "
+        "x, the current swap fixing, log EUR/USD, log SPY) on an independent training "
+        f"simulation ({n_train:,} paths), then replaces the pricers on the base run's "
+        f"{n_paths:,} paths and {n_grid} grid dates. Errors are against full repricing on "
+        "the same paths, so Monte Carlo noise cancels: EE and PFE errors are the largest "
+        "absolute difference over the dates as a share of the exact profile's peak; EEPE "
+        "and CVA errors are relative; value RMSE is over every path and date, as a share of "
+        "peak EE. For scale, the Monte Carlo standard error of EE itself is up to "
+        + ", ".join(se)
+        + " of peak EE. The regression on cash flows is the Longstaff-Schwartz (American "
+        "Monte Carlo) baseline: it is fitted to discounted future cash flows and needs no "
+        "pricer. Discussion: [docs/notes/ml.md](docs/notes/ml.md).\n\n"
+        + "\n".join(rows)
+        + f"\n\nRuntime for both netting sets, one run (full repricing {reprice:.2f} s, "
+        f"{pricer_us:.2f} microseconds per netting-set value). The training set is the "
+        "simulation plus its labels (full repricing of the training paths, or their cash "
+        "flows). The last column is how many times slower the pricer would have to be "
+        "before the surrogate, training included, costs less than full repricing. The "
+        "pricers and the per-date LightGBM models run on one core, the global LightGBM "
+        "model on four.\n\n" + "\n".join(t_rows)
+    )
+
+
 def validation_lines(d: dict[str, Any]) -> list[str]:
     mart, ln, po, pr = d["mart"], d["lognormal"], d["pooled"], d["products"]
     n = d["tests"]
@@ -784,6 +918,17 @@ def validation_lines(d: dict[str, Any]) -> list[str]:
             if d.get("monitoring") is not None
             else []
         ),
+        *(
+            [
+                "- ML surrogates: a cubic is recovered exactly out of sample; x and the "
+                "current fixing reproduce a swap's value to 5e-8 of notional; discounted "
+                "future cash flows are unbiased labels of the value on every date; one "
+                "LightGBM bin per date puts value steps on the right date; LightGBM fits "
+                "are deterministic; exact predictions give zero error."
+            ]
+            if d.get("ml_accuracy") is not None
+            else []
+        ),
     ]
 
 
@@ -797,7 +942,8 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
         f"{float(timings.loc[timings['stage'] == 'total', 'seconds'].iloc[0]):.0f} s for the "
         "full `run` (load, curve, models with the 20-seed pooled check, products, exposure "
         "with the convergence runs, CVA with two curve-shift runs, attribution, assumption "
-        "study, securities financing, SA-CCR, stress test with 18 re-simulations"
+        "study, securities financing, SA-CCR, stress test with 18 re-simulations, ML "
+        "surrogates"
         + (
             ", PFE and VaR backtests with a point-in-time recalibration on every start date, "
             "monitoring report)"
@@ -873,6 +1019,7 @@ def write_results(cfg: dict[str, Any], d: dict[str, Any] | None = None) -> Path:
         stress_section(d),
         backtest_section(d),
         monitoring_section(d),
+        ml_section(d),
     ]
     phase2 = "\n\n".join(x for x in sections if x) or "Not started."
     body = f"""# Results

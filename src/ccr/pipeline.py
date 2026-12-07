@@ -1,5 +1,5 @@
 """Run stages: fetch, load (with data quality), curve, calibrate, models, products, exposure,
-cva, attribution, assumptions, sft, saccr, stress, backtest, monitoring.
+cva, attribution, assumptions, sft, saccr, stress, ml, backtest, monitoring.
 
 Each stage reads the config, writes its outputs under ``reports/`` and returns its main
 result so tests and notebooks can use it directly.
@@ -1110,6 +1110,58 @@ def stage_stress(
     return run
 
 
+def stage_ml(
+    cfg: dict[str, Any],
+    curve_res: BootstrapResult | None = None,
+    sc: Scenarios | None = None,
+    products: tuple[Portfolio, pd.DataFrame, dict[str, np.ndarray]] | None = None,
+) -> Any:
+    """Surrogate pricers in the exposure engine against full repricing on the base paths."""
+    from ccr.ml.run import run_ml
+
+    curve_res = curve_res or stage_curve(cfg)
+    sc = sc or stage_models(cfg, curve_res)
+    pf, _, _ = products or stage_products(cfg, curve_res, sc)
+    csas = load_csa_map(cfg)
+    _, ex_times = simulation_grid(cfg, pf, csas)
+    credit = credit_curves(cfg, pf, curve_res.valuation_date)
+    items = [
+        (name, ns, netting_set_csa(csas, ns.csa), credit[name])
+        for name, ns in pf.netting_sets.items()
+    ]
+    run = run_ml(cfg, items, sc, ex_times)
+    tables = reports_dir(cfg, "tables")
+    run.accuracy.to_csv(tables / "ml_accuracy.csv", index=False, float_format="%.10g")
+    run.timings.to_csv(tables / "ml_timings.csv", index=False, float_format="%.6g")
+    run.profiles.to_csv(tables / "ml_profiles.csv", index=False, float_format="%.6g")
+    con = store.connect(resolve_path(cfg, "duckdb"))
+    try:
+        store.write_table(con, "ml_accuracy", run.accuracy)
+        store.write_table(con, "ml_timings", run.timings)
+    finally:
+        con.close()
+    plots.plot_ml(
+        run.accuracy,
+        run.timings,
+        run.profiles,
+        curve_res.valuation_date,
+        sc.n_paths,
+        reports_dir(cfg, "figures") / "ml_surrogate.png",
+    )
+    for r in run.accuracy.itertuples():
+        log.info(
+            "ml %s %-16s %-11s n=%5d: EE error %.2f%% of peak, PFE %.2f%%, CVA %+.2f%%",
+            r.netting_set,
+            r.basis,
+            r.method,
+            r.n_train,
+            100 * r.ee_error,
+            100 * r.pfe_error,
+            100 * r.cva_error,
+        )
+    return run
+
+
 @dataclass
 class BacktestRun:
     history: History
@@ -1277,6 +1329,8 @@ def stage_all(cfg: dict[str, Any]) -> None:
     lap("saccr")
     stage_stress(cfg, res, sc, prod)
     lap("stress")
+    stage_ml(cfg, res, sc, prod)
+    lap("ml")
     missing = missing_restricted_files(resolve_path(cfg, "snapshot"))
     if missing:
         log.warning(
