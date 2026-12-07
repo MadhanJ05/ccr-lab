@@ -132,3 +132,8 @@ simulation:
   martingale_check_times: [0.25, 1, 2, 5, 9.5]   # t values for the D(0,t)P(t,T) check
   convergence_paths: [1250, 2500, 5000, 10000, 20000, 40000]   # EPE standard error vs N
   pooled_check_seeds: 20      # extra seeds for the pooled FX/equity martingale check
+
+cva:
+  lgd: 0.6                    # loss given default; hazard rate = spread / LGD
+  cs01_bp: 1                  # spread bump for CS01
+  curve_shift_bp: 25          # parallel zero-curve shift for the CVA rate sensitivity

@@ -16,6 +16,9 @@ data/snapshot/*/yahoo.csv
 data/ccr.duckdb
 data/ccr.duckdb.wal
 
+# Test report (its counts go into RESULTS.md)
+reports/junit.xml
+
 # OS / editor
 .DS_Store
 .idea/

@@ -1,4 +1,5 @@
-"""Run stages: fetch, load (with data quality), curve, calibrate, models, products, exposure.
+"""Run stages: fetch, load (with data quality), curve, calibrate, models, products, exposure,
+cva.
 
 Each stage reads the config, writes its outputs under ``reports/`` and returns its main
 result so tests and notebooks can use it directly.
@@ -7,6 +8,7 @@ result so tests and notebooks can use it directly.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,7 @@ from ccr.collateral.csa import CSA, NO_CSA, load_csas, lookback_times
 from ccr.config import resolve_path
 from ccr.curves.bootstrap import BootstrapResult, bootstrap_treasury
 from ccr.curves.risk import cashflow_dv01, cashflow_pv, dv01, key_rate_dv01, par_swap_rate
+from ccr.cva.cva import CreditCurve, cs01, cva_with_se
 from ccr.data import store
 from ccr.data.fetch import fetch_all
 from ccr.data.market import MarketData
@@ -523,7 +526,7 @@ def stage_exposure(
     tables = reports_dir(cfg, "tables")
     profile_df = pd.concat([p.frame() for p in profiles.values()], ignore_index=True)
     profile_df.to_csv(tables / "exposure_profiles.csv", index=False, float_format="%.6g")
-    summary.to_csv(tables / "exposure_summary.csv", index=False, float_format="%.6g")
+    summary.to_csv(tables / "exposure_summary.csv", index=False, float_format="%.10g")
     trades.to_csv(tables / "trade_exposure.csv", index=False, float_format="%.6g")
 
     con = store.connect(resolve_path(cfg, "duckdb"))
@@ -563,10 +566,142 @@ def stage_exposure(
     return profiles, summary
 
 
+def netting_set_cvas(
+    pf: Portfolio,
+    values: dict[str, np.ndarray],
+    sc: Scenarios,
+    exposure_times: np.ndarray,
+    csas: dict[str, CSA],
+    credit: dict[str, CreditCurve],
+    cs01_bp: float = 1.0,
+) -> dict[tuple[str, str], dict[str, float]]:
+    """CVA, its standard error, CS01 and EPE per (netting set, basis)."""
+    disc = sc.discount()[:, [sc.index(t) for t in exposure_times]]
+    out: dict[tuple[str, str], dict[str, float]] = {}
+    for name, ns in pf.netting_sets.items():
+        v = netting_set_value([values[t.trade_id] for t in ns.trades])
+        bases: list[tuple[str, CSA | None]] = [("uncollateralized", None)]
+        if (csa := netting_set_csa(csas, ns.csa)) is not None:
+            bases.append(("collateralized", csa))
+        for basis, c in bases:
+            e = exposure_paths(v, sc.times, exposure_times, c)
+            value, se = cva_with_se(exposure_times, e, disc, credit[name], sc.antithetic)
+            p = build_profile(name, basis, e, exposure_times, disc, ns.maturity, sc.antithetic)
+            out[name, basis] = {
+                "cva": value,
+                "cva_se": se,
+                "cs01": cs01(exposure_times, p.dee, credit[name], cs01_bp),
+                "epe": p.epe,
+            }
+    return out
+
+
+def stage_cva(
+    cfg: dict[str, Any],
+    curve_res: BootstrapResult | None = None,
+    sc: Scenarios | None = None,
+    products: tuple[Portfolio, pd.DataFrame, dict[str, np.ndarray]] | None = None,
+) -> pd.DataFrame:
+    """CVA per counterparty, with and without collateral, CS01 and +/- curve shifts."""
+    curve_res = curve_res or stage_curve(cfg)
+    sc = sc or stage_models(cfg, curve_res)
+    pf, _, values = products or stage_products(cfg, curve_res, sc)
+    csas = load_csa_map(cfg)
+    _, ex = simulation_grid(cfg, pf, csas)
+    mp = load_market_params(cfg, curve_res.valuation_date)
+    ccfg = cfg["cva"]
+    lgd = float(ccfg["lgd"])
+    credit = {
+        name: CreditCurve(mp.value(ns.credit_spread), lgd) for name, ns in pf.netting_sets.items()
+    }
+    cs01_bp = float(ccfg["cs01_bp"])
+    base = netting_set_cvas(pf, values, sc, ex, csas, credit, cs01_bp)
+
+    # parallel curve shifts: same trades (terms fixed on the base curve), same seed
+    market = Market.from_scenarios(sc)
+    shifted = {}
+    for bp in (-float(ccfg["curve_shift_bp"]), float(ccfg["curve_shift_bp"])):
+        m = market.with_curve(market.curve.shift(bp))
+        sc_b = simulate(
+            m.model, m.fx, m.eq, m.corr, sc.times, sc.n_paths, int(cfg["seed"]), sc.antithetic
+        )
+        shifted[bp] = netting_set_cvas(pf, trade_values(pf, sc_b), sc_b, ex, csas, credit)
+
+    rows = []
+    for (name, basis), r in base.items():
+        ns = pf.netting_sets[name]
+        notional = ns.gross_notional()
+        row = {
+            "netting_set": name,
+            "counterparty": ns.counterparty,
+            "basis": basis,
+            "spread_param": ns.credit_spread,
+            "spread_bp": credit[name].spread / 1e-4,
+            "spread_source": mp.params[ns.credit_spread].source,
+            "spread_asof": mp.params[ns.credit_spread].asof,
+            "lgd": lgd,
+            "hazard": credit[name].hazard,
+            "gross_notional": notional,
+            "epe": r["epe"],
+            "cva": r["cva"],
+            "cva_se": r["cva_se"],
+            "cva_bp_of_notional": r["cva"] / notional / 1e-4,
+            "cs01": r["cs01"],
+        }
+        for bp, res in shifted.items():
+            tag = "down" if bp < 0 else "up"
+            row[f"cva_curve_{tag}_{abs(bp):g}bp"] = res[name, basis]["cva"]
+            row[f"dcva_curve_{tag}_{abs(bp):g}bp"] = res[name, basis]["cva"] - r["cva"]
+        rows.append(row)
+    table = pd.DataFrame(rows)
+    tables = reports_dir(cfg, "tables")
+    table.to_csv(tables / "cva.csv", index=False, float_format="%.10g")
+    con = store.connect(resolve_path(cfg, "duckdb"))
+    try:
+        store.write_table(con, "cva_summary", table)
+    finally:
+        con.close()
+    for _, r in table.iterrows():
+        log.info(
+            "CVA %s %s: %.0f (SE %.0f, %.2f bp of notional), CS01 %.0f",
+            r["netting_set"],
+            r["basis"],
+            r["cva"],
+            r["cva_se"],
+            r["cva_bp_of_notional"],
+            r["cs01"],
+        )
+    return table
+
+
 def stage_all(cfg: dict[str, Any]) -> None:
-    """Every offline stage, in order."""
+    """Every offline stage, in order, then RESULTS.md and the README blocks."""
+    from ccr import report
+
+    times: list[tuple[str, float]] = []
+    t_start = t0 = time.perf_counter()
+
+    def lap(stage: str) -> None:
+        nonlocal t0
+        now = time.perf_counter()
+        times.append((stage, now - t0))
+        t0 = now
+
     stage_load(cfg)
+    lap("load")
     res = stage_curve(cfg)
+    lap("curve")
     sc = stage_models(cfg, res)
+    lap("models")
     prod = stage_products(cfg, res, sc)
+    lap("products")
     stage_exposure(cfg, res, sc, prod)
+    lap("exposure")
+    stage_cva(cfg, res, sc, prod)
+    lap("cva")
+    times.append(("total", time.perf_counter() - t_start))
+    pd.DataFrame(times, columns=["stage", "seconds"]).to_csv(
+        reports_dir(cfg, "tables") / "run_timings.csv", index=False, float_format="%.1f"
+    )
+    out = report.write_results(cfg)
+    log.info("wrote %s and the README results blocks", out.name)

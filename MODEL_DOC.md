@@ -1,0 +1,390 @@
+# Model documentation: ccr-lab counterparty credit risk engine
+
+Version 1.0 (Phase 1), 2026-12-06. Valuation date of the base run: 2026-11-23.
+
+This document follows the structure that US supervisory guidance on model risk management
+(SR 11-7) expects of bank model documentation. It describes what the model is for, how it
+works, what it assumes, how it was tested and how it should be monitored. Numbers quoted
+here come from the base run (10,000 paths, seed 20261123) and are listed in full in
+[RESULTS.md](RESULTS.md). The per-module notes in [docs/notes/](docs/notes/) give the
+formulas, worked examples and test lists in more detail.
+
+## Contents
+
+1. Model purpose and intended use
+2. Products and scope
+3. Methodology
+4. Data and data quality
+5. Assumptions and limitations
+6. Validation
+7. Ongoing monitoring plan
+8. Model change log
+
+---
+
+## 1. Model purpose and intended use
+
+**Purpose.** The model measures counterparty credit risk on OTC derivatives. For each
+netting set it produces:
+
+- exposure profiles: expected exposure (EE), discounted EE and potential future exposure
+  (PFE at 95% and 97.5%) on a time grid out to the last maturity
+- Basel exposure metrics: EPE, Effective EE and EEPE (CRE53 definitions)
+- unilateral credit valuation adjustment (CVA), with its sensitivity to the credit spread
+  (CS01) and to a parallel move in the rate curve
+
+Each metric is produced with and without a variation margin agreement (CSA), so the effect
+of netting and collateral can be read off directly.
+
+**Intended uses.**
+
+| Use | Metric | Comment |
+|---|---|---|
+| Credit limit monitoring | Peak PFE 97.5% | Real-world calibration, the usual basis for PFE |
+| Capital benchmark | EEPE, and 1.4 x EEPE as an internal-model-style EAD | Compared with SA-CCR in Phase 2 |
+| CVA estimate | CVA, CS01, rate sensitivity | Indicative only, see below |
+| Netting and collateral analysis | Netting benefit, collateral reduction | Same paths for every basis |
+
+**Not intended for.**
+
+- Market CVA pricing or CVA hedging. Volatilities are historical, not implied, and the
+  credit spreads are rating-index proxies, not the counterparties' own CDS curves.
+- Regulatory capital under an approved internal model. The engine has no supervisory
+  approval and has not had an independent validation.
+- Products outside section 2.
+
+**Status.** This is a demonstration model built on real public market data and a
+synthetic portfolio. It is documented and tested as a bank model would be, so that its
+methodology and evidence can be reviewed in that frame.
+
+## 2. Products and scope
+
+**Risk factors.** USD short rate (one factor), EUR/USD spot, SPY spot. Three correlated
+Brownian motions.
+
+**Products.**
+
+| Product | Valuation on each path | Analytic time-0 price |
+|---|---|---|
+| USD fixed-float interest rate swap, payer or receiver | Hull-White zero-coupon bonds, per-path floating fixings | Single-curve discounting |
+| EUR/USD FX forward, buy or sell EUR | Discounted forward from simulated spot and USD bonds, flat EUR rate | Same formula at t = 0 |
+| European option on SPY, call or put | Black-Scholes with the forward variance implied by the joint model | Same formula at t = 0 |
+
+**Portfolio (synthetic, `config/portfolio.yaml`).** All trades are new and at market on the
+valuation date. Swaps are struck at par, the FX forwards at the forward rate, and the option
+at the money.
+
+| Netting set | Counterparty | Credit proxy | CSA | Trades |
+|---|---|---|---|---|
+| A | Hedge fund | ICE BofA BBB OAS | Two-way VM, threshold 0, MTA $250k, MPoR 10 business days | 5Y payer $100mm, 10Y receiver $50mm, 2Y payer $75mm, 1Y buy EUR $50mm, 6M SPY call on $20mm |
+| B | Corporate | ICE BofA single-A OAS | None | 7Y receiver $80mm, 2Y sell EUR $30mm |
+
+**Out of scope in v1.** Securities financing (Phase 2), multi-currency rates, basis
+between discount and projection curves, credit derivatives, exotic or path-dependent
+products, initial margin, wrong-way risk, own-default adjustment (DVA).
+
+## 3. Methodology
+
+The engine runs as a sequence of stages, each writing tables to `reports/tables/` and to
+DuckDB. `make all` runs every stage from the committed data snapshot.
+
+### 3.1 Yield curve ([notes](docs/notes/curves.md))
+
+- Inputs: 11 Treasury constant maturity (CMT) par yields from 1M to 30Y on the valuation
+  date.
+- Bootstrap: tenors up to 1Y are zero-coupon (converted from bond-equivalent yield).
+  Tenors from 2Y are semiannual par bonds. Par yields are interpolated linearly to fill the
+  semiannual grid, then zero rates are solved one node at a time.
+- Interpolation: linear in log discount factors (piecewise flat forwards).
+- Outputs: discount factors, zero and forward rates, par swap rates, DV01 and key-rate
+  DV01 at 2Y, 5Y, 10Y and 30Y.
+- Single curve: the same Treasury curve discounts and projects.
+
+### 3.2 Risk factor models ([notes](docs/notes/models.md))
+
+**Rates: Hull-White one factor.** dr = (theta(t) - a r) dt + sigma dW. The model is written
+as r(t) = x(t) + phi(t), with x an Ornstein-Uhlenbeck process started at 0. phi(t) is set
+so the model reprices the initial curve exactly. Zero-coupon bonds at each node come from
+the closed form P(t, T) = A(t, T) exp(-B(t, T) r(t)).
+
+The pathwise discount factor D(0, t) needs the integral of r. The engine simulates x(t)
+and its integral jointly with the exact bivariate Gaussian transition, so there is no time
+discretization error on any grid. The deterministic part of the integral is taken as
+-ln P(0, t) plus a closed-form variance term, so the curve's piecewise-flat forwards are
+never integrated numerically.
+
+**FX and equity.** Geometric Brownian motion under the USD risk-neutral measure. EUR/USD
+drifts at r_USD(t) - r_EUR, with r_USD the simulated short rate and r_EUR a flat rate
+(euro short-term rate on the valuation date). SPY drifts at r_USD(t) - q, with q a
+trailing dividend yield. Both are stepped exactly in log space using the pathwise integral
+of r.
+
+**Correlation.** A 3 x 3 matrix applied through a Cholesky factor. The engine checks that
+the matrix is positive semi-definite before use.
+
+**Calibration (historical, real-world).** No free swaption or FX option vols are
+available, so every parameter is estimated from 3 years of daily history ending on the
+valuation date.
+
+| Parameter | Value | Method |
+|---|---|---|
+| Hull-White a | 0.0229 | Least-squares fit of sigma B(tau) / tau to the annualized vol of daily zero-rate changes at 2Y, 3Y, 5Y, 7Y, 10Y |
+| Hull-White sigma | 93.7 bp | Same fit |
+| EUR/USD vol | 6.60% | Std of daily log returns x sqrt(252) |
+| SPY vol | 15.86% | Same, on dividend-adjusted closes |
+| SPY dividend yield | 1.07% | Trailing 1-year log return of adjusted close minus close |
+| Correlation rates/FX, rates/SPY, FX/SPY | -0.32, 0.09, 0.05 | Pearson correlation of daily 2Y zero-rate changes, EUR/USD and SPY log returns |
+
+Historical calibration is the usual basis for PFE. A market CVA would calibrate to
+implied vols instead. Every parameter can be overridden in `config/base.yaml`.
+
+**Simulation.** 10,000 paths as 5,000 antithetic pairs. Monte Carlo standard errors are
+computed from the pair averages, which are independent.
+
+### 3.3 Products ([notes](docs/notes/products.md))
+
+Every product has a vectorized price over paths at any grid time and an analytic time-0
+price.
+
+- Swap: fixed leg K sum(tau_i P(t, T_i)). Between resets the floating leg is
+  (1 + L_fix tau) P(t, T_next) - P(t, T_end), with the fixing L_fix stored per path at each
+  reset date.
+- FX forward: N_EUR [S(t) exp(-r_EUR (T - t)) - K P(t, T)].
+- SPY option: Black-Scholes on the forward, with total variance that adds the bond
+  variance and the equity/rate covariance from the joint model.
+
+### 3.4 Exposure, netting and collateral ([notes](docs/notes/exposure.md))
+
+- Netting set value: V_NS(t) = sum of trade values on each path.
+- Uncollateralized exposure: E(t) = max(V_NS(t), 0).
+- Collateral, classical margin period of risk (MPoR) model: collateral at t is set from
+  the netting set value one MPoR earlier, v = V(t - MPoR):
+
+  ```
+  C(t) = sign(v) max(|v| - H - MTA, 0)      (two-way CSA)
+  E(t) = max(V(t) - C(t), 0)
+  ```
+
+  MPoR is 10 business days (14 calendar days). The threshold H plus the minimum transfer
+  amount MTA is treated as a band of under-collateralization, which is conservative.
+- Time grid: weekly to the last cash flow, plus every reset and payment date (558 exposure
+  dates), plus the lookback date t - MPoR for each (680 simulation dates).
+- Metrics on exposure dates, Basel definitions: EE, PFE at 95% and 97.5% (empirical
+  quantile), EPE and EEPE as time-weighted averages over min(1 year, maturity), Effective
+  EE as the running maximum of EE.
+- Discounted EE is computed path by path, DEE(t) = mean of D(0, t) E(t), so the covariance
+  between rates and exposure is kept.
+- Netting benefit: 1 - netted EPE / sum of standalone EPEs.
+
+### 3.5 CVA ([notes](docs/notes/cva.md))
+
+```
+CVA = LGD x sum_i DEE(t_i) [S(t_{i-1}) - S(t_i)]
+S(t) = exp(-lambda t),   lambda = s / LGD,   LGD = 60%
+```
+
+- s is the ICE BofA option-adjusted spread of the counterparty's rating bucket on the
+  valuation date (BBB 120 bp for A, single-A 80 bp for B), used as a CDS proxy.
+- The standard error comes from the pathwise CVA of each antithetic pair.
+- CS01: CVA with the spread 1 bp higher, minus base CVA.
+- Rate sensitivity: the whole simulation is rerun on the curve shifted by -25 bp and
+  +25 bp with the same random numbers. Trades keep their base-curve strikes.
+
+## 4. Data and data quality
+
+### 4.1 Sources ([notes](docs/notes/data.md))
+
+| Series | Content | Source | Use |
+|---|---|---|---|
+| DGS1MO to DGS30 (11) | Treasury CMT yields | FRED (Federal Reserve H.15) | Curve, Hull-White calibration |
+| SOFR | Secured overnight financing rate | FRED (New York Fed) | Reference only in v1 |
+| DEXUSEU | USD per EUR, noon buying rate | FRED (Federal Reserve H.10) | FX spot and vol, correlation |
+| BAMLC0A3CA, BAMLC0A4CBBB, BAMLH0A0HYM2 | ICE BofA OAS: single-A, BBB, high yield | FRED | CVA spreads |
+| SPY, SPY_ADJ | SPY close and dividend-adjusted close | Yahoo Finance via yfinance | Equity spot, vol, dividend yield, correlation |
+| Euro short-term rate | One value, 2.443% on the valuation date | ECB via FRED | Flat EUR rate (config) |
+
+### 4.2 Storage and reproducibility
+
+- Raw downloads are frozen in `data/snapshot/2026-12-06/` with a manifest of SHA-256
+  hashes. DuckDB holds `raw_*` and `clean_*` tables built from the snapshot.
+- Valuation date: the latest date on which every required series has a clean value. H.10
+  FX is published weekly with a lag, so on the download date (2026-12-06) this is
+  2026-11-23.
+- Licensed data: ICE allows internal use only and Yahoo's terms do not allow
+  redistribution. Their files are kept out of git. The derived inputs (the two spreads,
+  SPY spot, vols, dividend yield, correlations) are committed in
+  `config/market_params_2026-11-23.yaml`, each with its source, as-of date and the hash of
+  the raw file it came from. With the licensed files present, `make calibrate` regenerates
+  that file byte for byte (tested).
+- FRED carries only 3 years of ICE BofA history (from 2023-12-05). This is enough for the
+  valuation-date spread, not for a long spread history.
+
+### 4.3 Data-quality checks
+
+`src/ccr/data/quality.py` runs on every series and writes an exceptions table.
+
+| Check | Rule | Severity |
+|---|---|---|
+| Missing business day | No value on a day the series' calendar expects one | Warning |
+| Stale value | Unchanged for 5 consecutive observations | Warning |
+| Outlier change | abs(x - median) / MAD above 10 on a 252-day trailing window, with a MAD floor | Warning |
+| Out of range | Outside hard bounds per series; the value is dropped from clean data | Error |
+| Stale feed | Last value older than 3 business days at snapshot time (10 for H.10 FX) | Warning |
+| Curve inversion | 10Y below 2Y or below 3M | Info |
+
+Each check has a test that injects the fault and asserts that it is caught.
+
+**Results on the snapshot.** 63,814 clean rows. 1,767 exceptions: 0 errors, 485 warnings,
+1,282 info flags. The warnings are explained events: short-rate moves in the 2022 hiking
+cycle, bills at the zero lower bound, SOFR around policy and quarter-end dates, and equity
+sell-offs. In the quarter before the valuation date there are 2 warnings. One is on a
+valuation input: a 12 bp one-day move in the 6M bill yield on 2026-11-10 (4.26% to 4.38%).
+The yield stayed between 4.38% and 4.46% over the next two weeks, so it was a real
+repricing, not a bad print, and the value is kept. The info flags are the 2019 and 2022 to 2025 inversions. No value used by
+the model was dropped or changed.
+
+## 5. Assumptions and limitations
+
+| # | Assumption or limitation | Effect on results | Direction | Plan |
+|---|---|---|---|---|
+| 1 | Single Treasury curve for discounting and projection; real swaps are SOFR-based and OIS-discounted | Swap PVs and DV01 differ from a SOFR curve; swap spreads are ignored | Unknown, likely small for at-market trades | Phase 2 study: +/-25 bp curve spread |
+| 2 | One rate factor: all rate moves perfectly correlated along the curve | Payer and receiver swaps offset perfectly in direction; netting set A's 71.9% netting benefit is overstated | Understates A's exposure | Note; a two-factor model is out of scope |
+| 3 | Hull-White vol fitted to 2Y to 10Y | Model vol 93 bp against 33 bp historical at 3M; 30Y vol understated (68 bp vs 78 bp) | Overstates short-tenor rate exposure | Phase 2 study; monitor fit RMSE |
+| 4 | Historical (real-world) calibration | Standard for PFE; CVA is not a market price | Either | Stated in use limits |
+| 5 | Gaussian short rate | Negative rates possible: 0.6% of paths at 5Y, 1.6% at 10Y | Small | Note |
+| 6 | Constant FX and equity vols, flat EUR rate, no smile | Option and FX exposure tails may be off | Likely understates tails | Note |
+| 7 | Correlations are a 3-year average | Regime changes not captured; rates/FX sign drives FX forward exposure | Either | Monitor drift |
+| 8 | Classical MPoR collateral model | Payment spikes inside the MPoR drive collateralized peak PFE (7.10mm at 1.04Y, the 1Y FX forward settling) and lift EEPE through the running maximum | Conservative near payments | Note; the advanced model of Andersen, Pykhtin and Sokol is a possible extension |
+| 9 | H + MTA treated as one band of under-collateralization | Collateral lags by up to H + MTA | Conservative | Note |
+| 10 | Cash VM only: no initial margin, no securities collateral, no haircuts | Collateralized exposure higher than with IM | Conservative | Phase 2 covers haircuts for SFTs |
+| 11 | Business days as 7/5 calendar days, no holiday calendar in the MPoR | MPoR is 14 calendar days everywhere | Negligible | Note |
+| 12 | Rating-index OAS as CDS proxy, flat in maturity | CVA level depends on the CDS-bond basis and on the proxy choice | Either | Stated in use limits |
+| 13 | Credit triangle, fixed LGD 60% | No recovery uncertainty; CVA moves with LGD through the hazard | Either | Phase 2 study: LGD 40% vs 60% |
+| 14 | Unilateral CVA, exposure independent of default | No DVA, no wrong-way risk | Understates CVA for a hedge fund that is long the same risk | Phase 3 |
+| 15 | Linear interpolation of par yields | Forward spike at 19.5Y and drop at 20Y from the 20Y/30Y inversion; no trade reaches it (longest is 10Y) | None on this portfolio | Phase 2 study adds PCHIP |
+| 16 | New, at-market synthetic trades; no fixings history, no business-day adjustment, no payment lag | Results are for a clean book, not a seasoned one | Not applicable | Note |
+| 17 | PFE as an empirical quantile of 10,000 paths | Peak PFE 97.5% rests on about 250 tail paths and is noisier than EE | Noise | Monitor standard error |
+
+## 6. Validation
+
+This section records the developer's own testing. An independent validation has not
+been performed.
+
+### 6.1 Conceptual soundness
+
+- **Hull-White one factor** is a standard exposure model. Bond prices are closed form,
+  the model fits the initial curve by construction, and Gaussian rates make the joint
+  simulation with FX and equity exact. Its known weakness for this book is the single
+  factor (limitation 2).
+- **Exact simulation.** x(t) and its integral are drawn from their joint Gaussian
+  transition, so discount factors carry no discretization bias at any step size. This is
+  what lets the martingale tests below pass at tight tolerances on an uneven grid.
+- **Measure.** Risk factors drift under the USD risk-neutral measure, so every price is a
+  martingale after discounting. Volatilities are historical. This mix is common for PFE
+  and is stated in the use limits.
+- **Classical MPoR.** The Basel 10-business-day floor for daily-margined OTC netting sets,
+  with collateral lagged by one MPoR. Its simplifications are listed in section 5.
+- **Time grid.** The suggested grid (weekly to 3 months, monthly after) overstated
+  collateralized EPE by 53% in a diagnostic against a daily grid, because a monthly grid
+  gives a full month of weight to a 2-week payment spike. The engine uses a weekly grid to
+  maturity plus every cash-flow date. Against the daily grid its EPE differs by 0.3%
+  (uncollateralized) and 0.2% (collateralized), and a collateralized lifetime CVA proxy by
+  0.2%. Weekly to 1 year and monthly after fixes EPE but understates that CVA proxy by 7%.
+- **Credit triangle** with a flat hazard is the simplest consistent link from a spread to
+  default probabilities. It is adequate for a single spread quote and is the usual first
+  approximation.
+
+### 6.2 Implementation testing
+
+173 tests, all passing (`make test`). They check properties, not only that the code runs.
+CI runs lint and the full suite on Python 3.11 and 3.12 on every push, then reruns the
+pipeline from the snapshot and compares the published exposure, CVA and product tables
+(relative tolerance 1e-6).
+
+| Area | Key checks | Base-run result |
+|---|---|---|
+| Data (42 tests) | Each DQ fault type injected and caught; calendars; snapshot round trip | All pass |
+| Curve (33) | Each input par bond reprices; df(0) = 1; discount factors decrease; zero/df round trip; DV01 matches a finite difference | Max repricing error 7.4e-12 bp (tolerance 0.1 bp) |
+| Calibration (10) | Hull-White fit recovers exact parameters; vol and dividend estimators recover known values; committed parameters match a recalibration from the raw files | All pass (the recalibration test skips without the licensed files) |
+| Models (30) | E[D(0,t) P(t,T)] = P(0,T); discounted FX and SPY are martingales; simulated correlation matches input; exact step moments compose to the unconditional moments; integral of phi matches quadrature | Hull-White max abs z 1.21 over 2,291 pairs; FX 2.15 and SPY 1.92 pooled over 200,000 paths |
+| Products (36) | Par swap PV 0; MC vs analytic time-0 price within 3 SE; put-call parity on every path; forward at the forward rate has PV 0; zero-vol paths reproduce time-0 value; discounted value plus paid cash flows is a martingale | Max abs z 1.73; par swap rates equal the CMT yields |
+| Exposure (13) | Netting never increases EE; perfect collateral gives zero exposure; par swap profile 0 at start, hump, 0 at maturity; SE falls as 1/sqrt(N); MPoR collateral on a deterministic path; Effective EE and EEPE on known profiles | All pass; EPE SE x sqrt(N) stable at about 694k (A) from 1,250 to 40,000 paths |
+| CVA (9) | Zero without exposure; constant-EE closed forms; monotone in spread and LGD; CS01 matches the analytic derivative; pathwise mean equals the profile formula | All pass |
+
+**Single-seed martingale results.** On the base seed, discounted FX shows a max abs z of
+2.58 over 679 dates. Across 20 further seeds the single-seed max ranged from 1.31 to 3.98.
+z values on neighbouring dates share paths, so the max of 679 correlated z values is
+expected to sit in this range. Pooled over all 20 seeds the max is 2.15. The test uses the
+pooled check for that reason.
+
+### 6.3 Outcomes analysis
+
+No outcomes evidence yet. The PFE backtest (monthly start dates, 1-month horizon, Kupiec
+test, traffic-light zone) and the historical VaR and ES backtest are Phase 2 items. Until
+they are done, the calibration has only in-sample support: the Hull-White vol curve fits
+the historical zero-rate vols at 2Y to 10Y with an RMSE of 1.6 bp, and misses outside that
+range as limitation 3 describes.
+
+### 6.4 Benchmarking
+
+Done in v1:
+
+- Every Monte Carlo time-0 price against its analytic price (max abs z 1.73).
+- CVA against closed forms: constant DEE telescopes to LGD c (1 - S(T)) to 1e-14;
+  constant EE with deterministic discounting matches the continuous formula to 1e-4.
+- Weekly exposure grid against a daily grid (section 6.1).
+- Monte Carlo convergence: EPE standard error falls as 1/sqrt(N) from 1,250 to 40,000
+  paths. At 10,000 paths it is 0.75% of EPE for A and 0.70% for B.
+
+Planned for Phase 2: SA-CCR EAD against 1.4 x EEPE, and an assumption study (curve
+interpolation, curve spread, curve date, MPoR, LGD).
+
+### 6.5 Findings and open items
+
+| # | Finding | Status |
+|---|---|---|
+| F1 | Collateralized peak PFE for A (7.10mm) is a settlement spike: the 1Y FX forward pays inside the MPoR while collateral still reflects the pre-payment value. Collateral cuts EPE by 67% but peak PFE by only 16%. | Feature of the classical model; documented |
+| F2 | A's exposure is low between about 1.2 and 2.5 years because the 5Y payer and 10Y receiver have nearly opposite DV01. One rate factor makes this offset exact in direction. | Limitation 2; documented |
+| F3 | Hull-White overstates short-tenor vol (93 bp vs 33 bp at 3M) | Limitation 3; Phase 2 study |
+| F4 | Forward spike at 19.5Y from the Treasury 20Y/30Y inversion and linear par interpolation | No effect on this book; Phase 2 adds PCHIP |
+| F5 | No outcomes analysis yet | Phase 2 backtests |
+
+## 7. Ongoing monitoring plan
+
+Phase 2 implements these checks in `src/ccr/monitoring/` with the thresholds held in
+config. The thresholds below are the proposal for v1. Amber requires a review and a note in
+the change log. Red stops use of the affected output until resolved.
+
+| Metric | Frequency | Green | Amber | Red | Basis for the threshold |
+|---|---|---|---|---|---|
+| Curve repricing error, max over inputs | Each run | < 0.01 bp | 0.01 to 0.1 bp | > 0.1 bp | Spec tolerance 0.1 bp; base run 7e-12 bp |
+| Hull-White martingale test, max abs z | Each run | < 3 | 3 to 4 | > 4 | Base run 1.21 |
+| FX and SPY martingale test, pooled max abs z | Each run | < 3.5 | 3.5 to 4.5 | > 4.5 | Single seeds range 1.31 to 3.98, pooled 2.15 |
+| MC standard error, EPE and CVA, % of value | Each run | < 2% | 2% to 5% | > 5% | Base run: largest is 1.02% (A uncollateralized CVA) |
+| Data quality: errors on valuation inputs | Each run | 0 | n/a | >= 1 | An error drops the value |
+| Data quality: warnings on valuation inputs in the last 20 business days | Each run | 0 to 2 | 3 to 5 | > 5 | Base run 1 (6M bill, 2026-11-10) |
+| Hull-White vol fit RMSE, 2Y to 10Y | Monthly | < 5 bp | 5 to 10 bp | > 10 bp | Base run 1.6 bp |
+| Realized 3-month vol / calibrated vol (rates, FX, SPY) | Monthly | 0.75 to 1.33 | 0.5 to 0.75 or 1.33 to 2 | < 0.5 or > 2 | Regime change test |
+| Change in each correlation vs calibrated | Monthly | < 0.2 | 0.2 to 0.4 | > 0.4 | Rates/FX sign matters for FX forwards |
+| PFE backtest, Basel traffic light | Quarterly | Green zone | Yellow zone | Red zone | Phase 2 |
+| CI reproduce step | Each push | Pass | n/a | Fail | Tables must match the snapshot run |
+| Runtime of the base run | Each run | < 2 min | 2 to 5 min | > 5 min | Target 2 min; base run about 30 s |
+
+Recalibration is annual or when a red or repeated amber appears on a drift metric. Each
+recalibration writes a new market parameters file with its own provenance hashes, and the
+change is logged in section 8.
+
+## 8. Model change log
+
+| Version | Date | Change | Commit |
+|---|---|---|---|
+| 0.1 | 2026-12-06 | Data layer, snapshot and data-quality checks; licensed data kept out of git | `52d067c`, `42db208` |
+| 0.2 | 2026-12-06 | Treasury curve bootstrap, DV01, key-rate DV01; 20Y forward artifact documented | `9eda854`, `aecdfb8` |
+| 0.3 | 2026-12-06 | Hull-White 1F with exact integral, FX and equity GBM, historical calibration, market parameters file | `cb0ca98` |
+| 0.4 | 2026-12-06 | Swaps, FX forwards, SPY options; two-netting-set portfolio | `420d040` |
+| 0.5 | 2026-12-06 | Exposure engine, classical MPoR collateral, Basel metrics; weekly grid to maturity in place of the suggested weekly/monthly grid (section 6.1) | `248a738` |
+| 1.0 | 2026-12-06 | Unilateral CVA, CS01, curve shifts; RESULTS.md, README and this document; CI reproduce step | this release |
+
+Planned for Phase 2: exposure attribution, assumption study, securities financing
+netting set, SA-CCR benchmark, supervisory stress scenario, PFE and VaR backtests,
+monitoring report, ML surrogate pricer.

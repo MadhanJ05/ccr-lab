@@ -33,3 +33,23 @@ jobs:
 
       - name: Test
         run: pytest -q
+
+      - name: Reproduce the published results from the snapshot
+        run: |
+          mkdir -p /tmp/published
+          cp reports/tables/exposure_summary.csv reports/tables/cva.csv reports/tables/products.csv /tmp/published/
+          python -m ccr run --config config/base.yaml
+          python - <<'EOF'
+          import numpy as np
+          import pandas as pd
+
+          for f in ["exposure_summary.csv", "cva.csv", "products.csv"]:
+              old = pd.read_csv(f"/tmp/published/{f}")
+              new = pd.read_csv(f"reports/tables/{f}")
+              num = old.select_dtypes("number").columns
+              np.testing.assert_allclose(
+                  new[num].to_numpy(float), old[num].to_numpy(float), rtol=1e-6, atol=1e-4,
+                  err_msg=f,
+              )
+          print("published tables reproduced")
+          EOF

@@ -8,6 +8,7 @@ Commands
     models  simulate the risk factors, write martingale checks and the fan chart
     products  price the portfolio analytically and on the paths, DV01 tables
     exposure  netting set EE, PFE, EPE, EEPE with and without collateral
+    cva     unilateral CVA per counterparty, CS01 and curve-shift sensitivity
     run     everything that runs offline from the snapshot (load, curve, ...)
 """
 
@@ -31,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
         ("models", "simulate the risk factors and run the martingale checks"),
         ("products", "price the portfolio and run the pricing checks"),
         ("exposure", "compute exposure profiles and metrics"),
+        ("cva", "compute CVA, CS01 and curve sensitivities"),
         ("run", "run every offline stage from the snapshot"),
     ]:
         p = sub.add_parser(name, help=help_text)
@@ -71,6 +73,10 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "exposure":
         _, summary = pipeline.stage_exposure(cfg)
         print(summary.to_string(index=False))
+    elif args.command == "cva":
+        table = pipeline.stage_cva(cfg)
+        cols = ["netting_set", "basis", "spread_bp", "cva", "cva_se", "cva_bp_of_notional", "cs01"]
+        print(table[cols].to_string(index=False))
     elif args.command == "run":
         pipeline.stage_all(cfg)
     print(f"[{args.command}] done in {time.perf_counter() - t0:.1f}s")

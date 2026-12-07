@@ -8,6 +8,7 @@
 #   make models    simulate risk factors, martingale checks, fan chart
 #   make products  price the portfolio, pricing checks, DV01 tables
 #   make exposure  EE, PFE, EPE, EEPE by netting set, with and without collateral
+#   make cva       CVA per counterparty, CS01, curve-shift sensitivity
 #   make test      run the test suite
 #   make lint      ruff lint and format check
 #   make run       run every offline stage from the snapshot
@@ -17,7 +18,7 @@ PYTHON ?= .venv/bin/python
 CONFIG ?= config/base.yaml
 UV := $(shell command -v uv 2>/dev/null)
 
-.PHONY: install data load curve calibrate models products exposure test lint format run all clean
+.PHONY: install data load curve calibrate models products exposure cva test lint format run all clean
 
 install:
 ifdef UV
@@ -51,8 +52,11 @@ products:
 exposure:
 	$(PYTHON) -m ccr exposure --config $(CONFIG)
 
+cva:
+	$(PYTHON) -m ccr cva --config $(CONFIG)
+
 test:
-	$(PYTHON) -m pytest -q
+	$(PYTHON) -m pytest -q --junitxml=reports/junit.xml
 
 lint:
 	$(PYTHON) -m ruff check src tests
